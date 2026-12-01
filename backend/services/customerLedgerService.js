@@ -175,6 +175,11 @@ async function getCustomerDerivedRows(companyId, customerId, filters = {}) {
   if (filters.start_date) p2cConditions.push(`t.transaction_date >= $3`);
   if (filters.end_date)   p2cConditions.push(`t.transaction_date <= $${filters.start_date ? 4 : 3}`);
 
+  // GST portion of a Nominal Tax Invoice, optionally charged to the customer
+  const nsbGstConditions = ["t.company_id = $1", "t.reference_id = $2", "t.type = 'NSB_GST_TO_CUSTOMER'", "COALESCE(t.bill_purpose, 'real') != 'excluded'"];
+  if (filters.start_date) nsbGstConditions.push(`t.transaction_date >= $3`);
+  if (filters.end_date)   nsbGstConditions.push(`t.transaction_date <= $${filters.start_date ? 4 : 3}`);
+
   // Round-off / discount adjustments (stored as type='ROUND_OFF' with user_id = customerId)
   const roConditions = ["t.company_id = $1", "t.user_id = $2", "t.type = 'ROUND_OFF'", "COALESCE(t.bill_purpose, 'real') != 'excluded'"];
   if (filters.start_date) roConditions.push(`COALESCE(t.transaction_date, t.date) >= $3`);
@@ -279,6 +284,25 @@ async function getCustomerDerivedRows(companyId, customerId, filters = {}) {
          t.created_at AS sort_created_at
        FROM transactions t
        WHERE ${p2cConditions.join(" AND ")}
+
+       UNION ALL
+
+       SELECT
+         9000000000 + t.id AS id,
+         COALESCE(t.transaction_date, t.date) AS date,
+         'NSB_GST_TO_CUSTOMER' AS type,
+         'NSB_GST_TO_CUSTOMER' AS category,
+         t.amount AS amount,
+         COALESCE(t.description, 'GST liability charged to customer') AS description,
+         NULL::INTEGER AS related_invoice_id,
+         NULL::TEXT AS invoice_number,
+         NULL::TEXT AS payment_method,
+         NULL::TEXT AS bank_name,
+         NULL::TEXT AS bank_transaction_id,
+         NULL::TIMESTAMP AS bank_timestamp,
+         t.created_at AS sort_created_at
+       FROM transactions t
+       WHERE ${nsbGstConditions.join(" AND ")}
 
        UNION ALL
 
@@ -482,6 +506,16 @@ async function getCustomerTotals(companyId, customerId) {
     [companyId, customerId],
   );
 
+  // GST portion of a Nominal Tax Invoice (NSB), optionally charged to the
+  // customer separately — a debit, same direction as PAYMENT_TO_CUSTOMER.
+  const nsbGstTotals = await db.pgGet(
+    `SELECT COALESCE(SUM(amount), 0) AS total_nsb_gst
+     FROM transactions
+     WHERE company_id = $1 AND reference_id = $2 AND type = 'NSB_GST_TO_CUSTOMER'
+       AND COALESCE(bill_purpose, 'real') != 'excluded'`,
+    [companyId, customerId],
+  );
+
   // Also sum from sales_returns table
   let srReturnsTotal = 0;
   try {
@@ -541,7 +575,7 @@ async function getCustomerTotals(companyId, customerId) {
   return {
     // Payment to Customer is money advanced to them — it's an amount they now owe
     // back, same direction as a bill, so it adds to total_billed (not a credit).
-    total_billed: toNumber(invoiceTotals?.total_billed) + toNumber(paymentToCustomerTotals?.total_p2c) + backdatedBilled,
+    total_billed: toNumber(invoiceTotals?.total_billed) + toNumber(paymentToCustomerTotals?.total_p2c) + toNumber(nsbGstTotals?.total_nsb_gst) + backdatedBilled,
     total_returns: toNumber(invoiceTotals?.total_returns) + srReturnsTotal,
     // Discount/waiver reduces what the customer owes — treated as a credit alongside payments
     total_paid: toNumber(paymentTotals?.total_paid) + toNumber(directPaymentTotals?.total_direct) + roundOffTotal + toNumber(invoiceTotals?.total_discount) + guidelineTransferTotal + backdatedPaid,
@@ -585,7 +619,22 @@ export async function recomputeCustomerBalance(client, customerId, companyId) {
     [companyId, customerId],
   );
 
-  const billed = toNumber(invoiceTotals.rows[0]?.total_billed);
+  // GST portion of a Nominal Tax Invoice (NSB), optionally charged to the
+  // customer separately from the (excluded) nominal invoice itself — a debit,
+  // same direction as PAYMENT_TO_CUSTOMER (money now owed back to the business).
+  let nsbGstToCustomer = 0;
+  try {
+    const nsbTotals = await client.query(
+      `SELECT COALESCE(SUM(amount), 0) AS total_nsb_gst
+       FROM transactions
+       WHERE company_id = $1 AND reference_id = $2 AND type = 'NSB_GST_TO_CUSTOMER'
+         AND COALESCE(bill_purpose, 'real') != 'excluded'`,
+      [companyId, customerId],
+    );
+    nsbGstToCustomer = toNumber(nsbTotals.rows[0]?.total_nsb_gst);
+  } catch (e) { /* none yet */ }
+
+  const billed = toNumber(invoiceTotals.rows[0]?.total_billed) + nsbGstToCustomer;
   let returned = toNumber(invoiceTotals.rows[0]?.total_returns);
   const paid = toNumber(paymentTotals.rows[0]?.total_paid);
   const discount = toNumber(invoiceTotals.rows[0]?.total_discount);
@@ -801,7 +850,7 @@ export async function buildCustomerLedgerStatement(companyId, customerId, filter
     // INVOICE and PAYMENT_TO_CUSTOMER = debit (increases what customer owes — money
     // paid to them is money they now owe back, same direction as a bill)
     // RECEIPT, ROUND_OFF, DISCOUNT, GUIDELINE_TRANSFER = credit (reduces what customer owes)
-    const debitEntry = row.type === "INVOICE" || row.type === "PAYMENT_TO_CUSTOMER";
+    const debitEntry = row.type === "INVOICE" || row.type === "PAYMENT_TO_CUSTOMER" || row.type === "NSB_GST_TO_CUSTOMER";
     const debit = debitEntry ? amount : 0;
     const credit = debitEntry ? 0 : amount;
 
@@ -909,4 +958,54 @@ export async function buildCustomerLedgerStatement(companyId, customerId, filter
     transactions: statement,
     backdated_entries: backdatedEntries,
   };
+}
+
+// Charges a Nominal Tax Invoice's (NSB) GST amount to the customer's ledger —
+// separate from the government-liability tracking (is_nominal/gst_liability_amount/
+// gst_paid), which this does not touch. Used both for a brand-new NSB invoice
+// (when the user opts in at billing time) and for an existing one (via the
+// invoice detail page's "Add GST to Ledger" action). Idempotent: refuses if
+// already added for this invoice.
+export async function addNsbGstToCustomerLedger(client, { companyId, invoiceId, userId }) {
+  await client.query(`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS gst_added_to_customer_ledger BOOLEAN DEFAULT false`).catch(() => {});
+  await client.query(`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS gst_added_to_ledger_date TIMESTAMP`).catch(() => {});
+
+  const invRes = await client.query(
+    `SELECT id, invoice_number, invoice_date, customer_id, tax_total, gst_liability_amount,
+            COALESCE(gst_added_to_customer_ledger, false) AS already_added
+     FROM invoices
+     WHERE id = $1 AND company_id = $2
+       AND (COALESCE(is_nominal, false) = true OR bill_purpose = 'name_only' OR invoice_type = 'NOMINAL_TAX_INVOICE')`,
+    [invoiceId, companyId],
+  );
+  const invoice = invRes.rows[0];
+  if (!invoice) {
+    return { ok: false, error: "Nominal Tax Invoice not found" };
+  }
+  if (!invoice.customer_id) {
+    return { ok: false, error: "This invoice has no linked customer to charge" };
+  }
+  if (invoice.already_added) {
+    return { ok: false, error: "GST for this invoice was already added to the customer's ledger" };
+  }
+
+  const gstAmount = toNumber(invoice.gst_liability_amount, toNumber(invoice.tax_total));
+  if (gstAmount <= 0) {
+    return { ok: false, error: "No GST amount found on this invoice" };
+  }
+
+  await client.query(
+    `INSERT INTO transactions (company_id, reference_id, type, amount, description, transaction_date, bill_purpose, created_at)
+     VALUES ($1, $2, 'NSB_GST_TO_CUSTOMER', $3, $4, $5, 'real', NOW())`,
+    [companyId, invoice.customer_id, gstAmount, `GST liability — Invoice #${invoice.invoice_number}`, invoice.invoice_date],
+  );
+
+  await client.query(
+    `UPDATE invoices SET gst_added_to_customer_ledger = true, gst_added_to_ledger_date = NOW() WHERE id = $1`,
+    [invoiceId],
+  );
+
+  await recomputeCustomerBalance(client, invoice.customer_id, companyId);
+
+  return { ok: true, gst_amount: gstAmount, customer_id: invoice.customer_id, invoice_number: invoice.invoice_number };
 }

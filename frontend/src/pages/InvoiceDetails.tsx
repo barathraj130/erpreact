@@ -396,6 +396,8 @@ const InvoiceDetails: React.FC = () => {
   const [windowWidth, setWindowWidth] = useState(window.innerWidth);
   // Allows user to override GST rate for display when old invoices have 0 GST stored
   const [gstOverrideRate, setGstOverrideRate] = useState<number>(0);
+  const [addingGstToLedger, setAddingGstToLedger] = useState(false);
+  const [gstLedgerMsg, setGstLedgerMsg] = useState<string | null>(null);
 
   useEffect(() => {
     const h = () => setWindowWidth(window.innerWidth);
@@ -414,6 +416,23 @@ const InvoiceDetails: React.FC = () => {
     if (!window.confirm("Delete this invoice permanently?")) return;
     try { await apiFetch(`/invoice/${id}`, { method: "DELETE" }); navigate("/invoices"); }
     catch { alert("Delete failed"); }
+  };
+
+  const handleAddGstToCustomerLedger = async () => {
+    if (!window.confirm(`Add this invoice's GST amount (₹${fmtInt(totalGST)}) to ${data.customer_name || "the customer"}'s ledger? The rest of this nominal invoice stays excluded from their balance, as usual.`)) return;
+    setAddingGstToLedger(true);
+    setGstLedgerMsg(null);
+    try {
+      const res = await apiFetch(`/invoice/nsb/${id}/add-gst-to-customer-ledger`, { method: "POST" });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Failed");
+      setData((d: any) => ({ ...d, gst_added_to_customer_ledger: true }));
+      setGstLedgerMsg(`✅ ${json.message}`);
+    } catch (err: any) {
+      setGstLedgerMsg(`❌ ${err.message || "Failed to add GST to ledger"}`);
+    } finally {
+      setAddingGstToLedger(false);
+    }
   };
 
   const handleSendPdf = async () => {
@@ -830,10 +849,25 @@ const InvoiceDetails: React.FC = () => {
             <div><div style={{ color: "#6b7280", fontSize: "11px", marginBottom: "2px" }}>Grand Total</div><div style={{ fontWeight: 700, color: "#111" }}>₹{fmtInt(grandTotal)}</div></div>
             <div><div style={{ color: "#6b7280", fontSize: "11px", marginBottom: "2px" }}>Status</div><div style={{ fontWeight: 600, color: data.status === "PAID" ? "#16a34a" : data.status === "PARTIAL" ? "#d97706" : "#dc2626" }}>{data.status}</div></div>
           </div>
-          <div style={{ borderTop: "1px solid #f1f5f9", padding: "12px 24px", background: "#f8fafc" }}>
+          <div style={{ borderTop: "1px solid #f1f5f9", padding: "12px 24px", background: "#f8fafc", display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
             <button onClick={() => setShowModal(true)} style={{ background: "#1e293b", color: "white", border: "none", borderRadius: "7px", padding: "9px 20px", fontWeight: 600, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "7px", fontSize: "13px" }}>
               <FaPrint /> Preview &amp; Print
             </button>
+            {(data.invoice_type === "NOMINAL_TAX_INVOICE" || data.is_nominal || data.bill_purpose === "name_only") && data.customer_id && (
+              data.gst_added_to_customer_ledger ? (
+                <span style={{ fontSize: "12px", color: "#16a34a", fontWeight: 600 }}>✓ GST added to customer's ledger</span>
+              ) : (
+                <button
+                  onClick={handleAddGstToCustomerLedger}
+                  disabled={addingGstToLedger}
+                  style={{ background: "#fff", color: "#1e293b", border: "1px solid #cbd5e1", borderRadius: "7px", padding: "9px 20px", fontWeight: 600, cursor: addingGstToLedger ? "not-allowed" : "pointer", fontSize: "13px" }}
+                  title="Charge only the GST portion of this nominal invoice to the customer's ledger"
+                >
+                  {addingGstToLedger ? "Adding…" : `Add GST (₹${fmtInt(totalGST)}) to Customer Ledger`}
+                </button>
+              )
+            )}
+            {gstLedgerMsg && <span style={{ fontSize: "12px" }}>{gstLedgerMsg}</span>}
           </div>
         </div>
       </div>

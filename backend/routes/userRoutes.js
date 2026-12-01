@@ -169,6 +169,11 @@ router.get("/:id", authMiddleware, checkPermission("Sales", "view_invoices"), as
                     FROM transactions
                     WHERE reference_id = $1 AND company_id = $2 AND type = 'PAYMENT_TO_CUSTOMER'
                 ), 0)
+                + COALESCE((
+                    SELECT SUM(amount)
+                    FROM transactions
+                    WHERE reference_id = $1 AND company_id = $2 AND type = 'NSB_GST_TO_CUSTOMER'
+                ), 0)
                 - COALESCE((
                     SELECT SUM(amount)
                     FROM transactions
@@ -363,6 +368,11 @@ router.get("/", authMiddleware, checkPermission("Sales", "view_invoices"), async
                     SELECT SUM(amount)
                     FROM transactions
                     WHERE reference_id = u.id AND company_id = $1 AND type = 'PAYMENT_TO_CUSTOMER'
+                ), 0)
+                + COALESCE((
+                    SELECT SUM(amount)
+                    FROM transactions
+                    WHERE reference_id = u.id AND company_id = $1 AND type = 'NSB_GST_TO_CUSTOMER'
                 ), 0)
                 - COALESCE((
                     SELECT SUM(amount)
@@ -878,6 +888,10 @@ router.post("/send-reminders", authMiddleware, async (req, res) => {
                 + COALESCE((
                     SELECT SUM(amount) FROM transactions
                     WHERE reference_id = u.id AND company_id = $1 AND type = 'PAYMENT_TO_CUSTOMER'
+                ), 0)
+                + COALESCE((
+                    SELECT SUM(amount) FROM transactions
+                    WHERE reference_id = u.id AND company_id = $1 AND type = 'NSB_GST_TO_CUSTOMER'
                 ), 0)
                 - COALESCE((
                     SELECT SUM(amount) FROM transactions

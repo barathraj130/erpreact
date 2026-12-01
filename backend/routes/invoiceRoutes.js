@@ -9,6 +9,7 @@ import {
     deleteCustomerLedgerEvents,
     ensureCustomerLedgerMetadata,
     recomputeCustomerBalance,
+    addNsbGstToCustomerLedger,
 } from "../services/customerLedgerService.js";
 import { createTransaction, createTransactionInternal, getAccountByCode } from "../utils/accountingEngine.js";
 import { deductStock, addStock, deductStockForSale, addStockForSaleReturn, resolveStockBranch, restoreStockForInvoice } from "../utils/inventoryEngine.js";
@@ -710,6 +711,16 @@ router.post("/", authMiddleware, restrictTeamRole(["sales_team"]), checkAccess('
                 `UPDATE invoices SET is_nominal=true, gst_liability_amount=$1 WHERE id=$2`,
                 [totalGST, invoiceId]
             );
+
+            // Opt-in, asked at billing time: charge just the GST portion of this
+            // nominal invoice to the customer's ledger (the rest of the bill
+            // stays excluded from their balance, as usual for an NSB invoice).
+            if (req.body.add_gst_to_customer_ledger && safeCustomerId) {
+                const gstLedgerResult = await addNsbGstToCustomerLedger(client, { companyId, invoiceId, userId: req.user.id });
+                if (!gstLedgerResult.ok) {
+                    console.warn(`[invoice-create] add-gst-to-customer-ledger skipped: ${gstLedgerResult.error}`);
+                }
+            }
         }
 
         // isNameOnly already set above from bill_purpose / invoice_type
@@ -1530,6 +1541,39 @@ router.post("/nsb/:id/mark-gst-paid", authMiddleware, async (req, res) => {
     } catch (err) {
         if (client) { try { await client.query('ROLLBACK'); } catch(_) {} }
         console.error('[nsb/mark-gst-paid] error:', err.message);
+        res.status(500).json({ error: err.message });
+    } finally {
+        if (client) client.release();
+    }
+});
+
+/**
+ * POST /invoice/nsb/:id/add-gst-to-customer-ledger
+ * Charges this NSB invoice's GST amount to the linked customer's ledger —
+ * distinct from (and does not affect) the government-liability tracking
+ * above (gst_paid / mark-gst-paid). Works for both new and old NSB invoices.
+ */
+router.post("/nsb/:id/add-gst-to-customer-ledger", authMiddleware, async (req, res) => {
+    const companyId = req.user.active_company_id;
+    const invoiceId = parseInt(req.params.id);
+    let client;
+    try {
+        client = await db.getClient();
+        await client.query('BEGIN');
+        const result = await addNsbGstToCustomerLedger(client, { companyId, invoiceId, userId: req.user.id });
+        if (!result.ok) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ error: result.error });
+        }
+        await client.query('COMMIT');
+        res.json({
+            success: true,
+            message: `GST of ₹${result.gst_amount.toFixed(2)} added to customer's ledger for invoice ${result.invoice_number}`,
+            ...result,
+        });
+    } catch (err) {
+        if (client) await client.query('ROLLBACK').catch(() => {});
+        console.error('[nsb/add-gst-to-customer-ledger] error:', err.message);
         res.status(500).json({ error: err.message });
     } finally {
         if (client) client.release();

@@ -655,6 +655,16 @@ const CreateInvoice: React.FC = () => {
       }
     }
 
+    // Nominal Tax Invoice (NSB): the bill itself is excluded from the customer's
+    // ledger as usual, but the GST portion can optionally be charged to them —
+    // ask at billing time rather than deciding it silently either way.
+    let addGstToCustomerLedger = false;
+    if (invoiceType === 'NOMINAL_TAX_INVOICE' && customerId && totals.totalGst > 0) {
+      addGstToCustomerLedger = window.confirm(
+        `This is a Nominal Tax Invoice. Add its GST amount (₹${totals.totalGst.toFixed(2)}) to the customer's ledger as an amount owed?\n\n(The rest of this bill stays excluded from their balance, as usual for a nominal invoice.)`
+      );
+    }
+
     setIsSaving(true);
     try {
       const body = {
@@ -663,6 +673,7 @@ const CreateInvoice: React.FC = () => {
         invoice_type: invoiceType,
         invoice_date: meta.invoiceDate,
         customer_id: customerId,
+        add_gst_to_customer_ledger: addGstToCustomerLedger,
         walk_in_name: invoiceType === 'RETAIL_SALE' ? retailCustomerName.trim() || null : null,
         // For each item, ensure gst_rate is set. If the product has no GST rate (0 or null),
         // fall back to the invoice-level GST rate the user selected (gstState.totalRate).
