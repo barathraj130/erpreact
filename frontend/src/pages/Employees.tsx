@@ -5,6 +5,7 @@ import {
   FaCalculator,
   FaCalendarDay,
   FaCalendarWeek,
+  FaChartLine,
   FaEdit,
   FaMoneyBillWave,
   FaPlus,
@@ -22,6 +23,7 @@ import AdvanceSalaryModal from "./hr/AdvanceSalaryModal";
 import { apiFetch } from "../utils/api";
 import EmployeeLedgerModal from "./hr/EmployeeLedgerModal";
 import EmployeeQRModal from "./hr/EmployeeQRModal";
+import SalaryHikeModal from "./hr/SalaryHikeModal";
 import CustomSelect from "../components/CustomSelect";
 
 interface Employee {
@@ -64,6 +66,7 @@ const Employees: React.FC = () => {
   const [showQRModal, setShowQRModal] = useState(false);
   const [showLedgerModal, setShowLedgerModal] = useState(false);
   const [showAdvanceModal, setShowAdvanceModal] = useState(false);
+  const [showHikeModal, setShowHikeModal] = useState(false);
   const [selectedEmployee, setSelectedEmployee] = useState<Employee | null>(
     null,
   );
@@ -462,6 +465,7 @@ const Employees: React.FC = () => {
                     <button className="control-btn" style={{ flex: 1, height: "40px" }} onClick={() => { setSelectedEmployee(emp); setShowQRModal(true); }}><FaQrcode /></button>
                     <button className="control-btn" style={{ flex: 1, height: "40px", background: "var(--primary-glow)", color: "var(--primary)" }} onClick={() => { setSelectedEmployee(emp); setShowLedgerModal(true); }}><FaBook /></button>
                     <button className="control-btn" style={{ flex: 1, height: "40px", background: "var(--success-glow)", color: "var(--success)" }} onClick={() => { setSelectedEmployee(emp); setShowAdvanceModal(true); }}><FaMoneyBillWave /></button>
+                    <button className="control-btn" style={{ flex: 1, height: "40px", background: "#eef2ff", color: "#4338ca" }} onClick={() => { setSelectedEmployee(emp); setShowHikeModal(true); }} title="Salary Hike"><FaChartLine /></button>
                     <button className="control-btn" style={{ flex: 1, height: "40px" }} onClick={() => { setSelectedEmployee(emp); setShowAddModal(true); }}><FaEdit /></button>
                     <button className="control-btn" style={{ flex: 1, height: "40px", background: "var(--error-glow)", color: "var(--error)" }} onClick={() => handleDelete(emp.id)}><FaTrash /></button>
                   </div>
@@ -621,6 +625,20 @@ const Employees: React.FC = () => {
                         </button>
                         <button
                           className="control-btn"
+                          style={{
+                            background: "#eef2ff",
+                            color: "#4338ca",
+                          }}
+                          onClick={() => {
+                            setSelectedEmployee(emp);
+                            setShowHikeModal(true);
+                          }}
+                          title="Salary Hike"
+                        >
+                          <FaChartLine />
+                        </button>
+                        <button
+                          className="control-btn"
                           style={{ background: "var(--bg-body)" }}
                           onClick={() => {
                             setSelectedEmployee(emp);
@@ -712,6 +730,23 @@ const Employees: React.FC = () => {
             employeeId={selectedEmployee.id}
             employeeName={selectedEmployee.name}
             onClose={() => setShowAdvanceModal(false)}
+            onSuccess={fetchEmployees}
+          />
+        )}
+
+        {showHikeModal && selectedEmployee && (
+          <SalaryHikeModal
+            employeeId={selectedEmployee.id}
+            employeeName={selectedEmployee.name}
+            currentSalary={
+              (selectedEmployee.salary_type || "").toLowerCase() === "daily"
+                ? (selectedEmployee.daily_rate || 0)
+                : (selectedEmployee.salary_type || "").toLowerCase() === "weekly"
+                ? (selectedEmployee.weekly_rate || 0)
+                : (selectedEmployee.salary || 0)
+            }
+            salaryType={selectedEmployee.salary_type}
+            onClose={() => setShowHikeModal(false)}
             onSuccess={fetchEmployees}
           />
         )}

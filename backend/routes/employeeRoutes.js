@@ -155,6 +155,107 @@ router.put('/:id', authMiddleware, async (req, res) => {
 });
 
 /**
+ * 📈 SALARY HIKE — records a hike/reduction in employee_salary_history and
+ * updates the employee's current rate (salary/daily_rate/weekly_rate,
+ * whichever matches their salary_type). Separate from the plain Edit form
+ * so every change to pay has a dated, auditable before/after trail.
+ */
+router.post('/:id/hike', authMiddleware, async (req, res) => {
+    const { id } = req.params;
+    const companyId = req.user.active_company_id;
+    const { new_salary, effective_date, reason } = req.body;
+
+    if (!new_salary || Number(new_salary) <= 0) {
+        return res.status(400).json({ error: "Enter a valid new salary" });
+    }
+
+    try {
+        await db.pgRun(`
+            CREATE TABLE IF NOT EXISTS employee_salary_history (
+                id SERIAL PRIMARY KEY,
+                company_id INTEGER NOT NULL,
+                employee_id INTEGER NOT NULL,
+                salary_type VARCHAR(20),
+                old_salary NUMERIC(15,2) DEFAULT 0,
+                new_salary NUMERIC(15,2) DEFAULT 0,
+                hike_amount NUMERIC(15,2) DEFAULT 0,
+                hike_percent NUMERIC(8,2),
+                effective_date DATE,
+                reason TEXT,
+                created_by INTEGER,
+                created_at TIMESTAMP DEFAULT NOW()
+            )
+        `).catch(() => {});
+
+        const emp = await db.pgGet(
+            `SELECT id, salary_type, salary, daily_rate, weekly_rate FROM employees WHERE id = $1 AND company_id = $2`,
+            [id, companyId]
+        );
+        if (!emp) return res.status(404).json({ error: "Employee not found" });
+
+        const sType = (emp.salary_type || 'monthly').toLowerCase();
+        const oldSalary = sType === 'daily' ? Number(emp.daily_rate || 0)
+            : sType === 'weekly' ? Number(emp.weekly_rate || 0)
+            : Number(emp.salary || 0);
+        const newSalaryNum = Number(new_salary);
+        const hikeAmount = newSalaryNum - oldSalary;
+        const hikePercent = oldSalary > 0 ? (hikeAmount / oldSalary) * 100 : null;
+
+        await db.pgRun(
+            `INSERT INTO employee_salary_history
+                (company_id, employee_id, salary_type, old_salary, new_salary, hike_amount, hike_percent, effective_date, reason, created_by)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+            [companyId, id, sType, oldSalary, newSalaryNum, hikeAmount, hikePercent,
+             effective_date || new Date().toISOString().slice(0, 10), reason || null, req.user.id]
+        );
+
+        const updateCol = sType === 'daily' ? 'daily_rate' : sType === 'weekly' ? 'weekly_rate' : 'salary';
+        const updated = await db.pgGet(
+            `UPDATE employees SET ${updateCol} = $1 WHERE id = $2 AND company_id = $3 RETURNING *`,
+            [newSalaryNum, id, companyId]
+        );
+
+        res.json({ success: true, employee: updated, old_salary: oldSalary, new_salary: newSalaryNum, hike_amount: hikeAmount, hike_percent: hikePercent });
+    } catch (err) {
+        console.error('[employee hike]', err.message);
+        res.status(500).json({ error: "Failed to record salary hike: " + err.message });
+    }
+});
+
+/**
+ * 📜 SALARY HIKE HISTORY — for the Salary Hike modal / employee ledger
+ */
+router.get('/:id/hike-history', authMiddleware, async (req, res) => {
+    const { id } = req.params;
+    const companyId = req.user.active_company_id;
+    try {
+        await db.pgRun(`
+            CREATE TABLE IF NOT EXISTS employee_salary_history (
+                id SERIAL PRIMARY KEY,
+                company_id INTEGER NOT NULL,
+                employee_id INTEGER NOT NULL,
+                salary_type VARCHAR(20),
+                old_salary NUMERIC(15,2) DEFAULT 0,
+                new_salary NUMERIC(15,2) DEFAULT 0,
+                hike_amount NUMERIC(15,2) DEFAULT 0,
+                hike_percent NUMERIC(8,2),
+                effective_date DATE,
+                reason TEXT,
+                created_by INTEGER,
+                created_at TIMESTAMP DEFAULT NOW()
+            )
+        `).catch(() => {});
+        const rows = await db.pgAll(
+            `SELECT * FROM employee_salary_history WHERE employee_id = $1 AND company_id = $2 ORDER BY effective_date DESC, id DESC`,
+            [id, companyId]
+        );
+        res.json(rows || []);
+    } catch (err) {
+        res.status(500).json({ error: "Failed to fetch salary hike history: " + err.message });
+    }
+});
+
+/**
  * 🗑️ DELETE EMPLOYEE
  */
 router.delete('/:id', authMiddleware, async (req, res) => {
@@ -178,6 +279,7 @@ router.delete('/:id', authMiddleware, async (req, res) => {
         await db.pgRun('DELETE FROM salary_advances WHERE employee_id = $1', [id]).catch(() => {});
         await db.pgRun('DELETE FROM weekly_salary WHERE employee_id = $1', [id]).catch(() => {});
         await db.pgRun('DELETE FROM daily_salary_payments WHERE employee_id = $1', [id]).catch(() => {});
+        await db.pgRun('DELETE FROM employee_salary_history WHERE employee_id = $1', [id]).catch(() => {});
         // hub_forms rows are chat/request history worth keeping for audit —
         // detach rather than delete.
         await db.pgRun('UPDATE hub_forms SET submitted_by_employee_id = NULL WHERE submitted_by_employee_id = $1', [id]).catch(() => {});
