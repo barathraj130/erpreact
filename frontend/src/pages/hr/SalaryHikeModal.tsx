@@ -22,20 +22,33 @@ const SalaryHikeModal: React.FC<Props> = ({
   onClose,
   onSuccess,
 }) => {
+  const [entryMode, setEntryMode] = useState<"new" | "hike">("new");
   const [newSalary, setNewSalary] = useState(String(currentSalary || ""));
+  const [hikeInput, setHikeInput] = useState("");
   const [effectiveDate, setEffectiveDate] = useState(new Date().toISOString().substring(0, 10));
   const [reason, setReason] = useState("");
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
 
-  const newSalaryNum = Number(newSalary) || 0;
+  const newSalaryNum = entryMode === "new"
+    ? (Number(newSalary) || 0)
+    : (currentSalary || 0) + (Number(hikeInput) || 0);
   const hikeAmount = newSalaryNum - (currentSalary || 0);
   const hikePercent = currentSalary > 0 ? (hikeAmount / currentSalary) * 100 : null;
+
+  const pillBtn = (active: boolean): React.CSSProperties => ({
+    flex: 1, padding: "8px 0", border: `1.5px solid ${active ? "#2563eb" : "#e2e8f0"}`,
+    borderRadius: "8px", background: active ? "#eff6ff" : "white",
+    color: active ? "#2563eb" : "#64748b", fontWeight: active ? 700 : 500,
+    fontSize: "0.82rem", cursor: "pointer",
+  });
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg("");
-    if (!newSalary || newSalaryNum <= 0) return alert("Enter a valid new salary");
+    if (entryMode === "new" && (!newSalary || newSalaryNum <= 0)) return alert("Enter a valid new salary");
+    if (entryMode === "hike" && !hikeInput) return alert("Enter a hike amount");
+    if (newSalaryNum <= 0) return alert("Resulting salary must be greater than 0");
     if (newSalaryNum === currentSalary) return alert("New salary is the same as the current salary");
     setLoading(true);
     try {
@@ -101,14 +114,41 @@ const SalaryHikeModal: React.FC<Props> = ({
         </div>
 
         <form onSubmit={handleSubmit}>
-          <div style={{ marginBottom: "16px" }}>
-            <label style={label}>New Salary (₹) *</label>
-            <input
-              type="number" required min="0.01" step="0.01" value={newSalary}
-              onChange={(e) => { setNewSalary(e.target.value); setErrorMsg(""); }}
-              style={input}
-            />
+          <div style={{ marginBottom: "12px" }}>
+            <label style={label}>Enter As</label>
+            <div style={{ display: "flex", gap: "8px" }}>
+              <button type="button" style={pillBtn(entryMode === "new")} onClick={() => setEntryMode("new")}>
+                New Salary (₹)
+              </button>
+              <button type="button" style={pillBtn(entryMode === "hike")} onClick={() => setEntryMode("hike")}>
+                Hike Amount (₹)
+              </button>
+            </div>
           </div>
+
+          {entryMode === "new" ? (
+            <div style={{ marginBottom: "16px" }}>
+              <label style={label}>New Salary (₹) *</label>
+              <input
+                type="number" required min="0.01" step="0.01" value={newSalary}
+                onChange={(e) => { setNewSalary(e.target.value); setErrorMsg(""); }}
+                style={input}
+              />
+            </div>
+          ) : (
+            <div style={{ marginBottom: "16px" }}>
+              <label style={label}>Hike Amount (₹) *</label>
+              <input
+                type="number" required step="0.01" value={hikeInput}
+                onChange={(e) => { setHikeInput(e.target.value); setErrorMsg(""); }}
+                style={input}
+                placeholder="e.g. 100"
+              />
+              <p style={{ margin: "4px 0 0", fontSize: "0.78rem", color: "#94a3b8" }}>
+                Negative values record a reduction.
+              </p>
+            </div>
+          )}
 
           <div style={{ marginBottom: "16px" }}>
             <label style={label}>Effective Date *</label>
@@ -131,6 +171,10 @@ const SalaryHikeModal: React.FC<Props> = ({
               border: `1px solid ${hikeAmount >= 0 ? "#bbf7d0" : "#fca5a5"}`,
               fontSize: "0.88rem", color: "#334155",
             }}>
+              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "4px" }}>
+                <span>New Salary</span>
+                <strong>₹{fmt(newSalaryNum)} / {salaryType}</strong>
+              </div>
               <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "4px" }}>
                 <span>{hikeAmount >= 0 ? "Hike Amount" : "Reduction Amount"}</span>
                 <strong style={{ color: hikeAmount >= 0 ? "#16a34a" : "#dc2626" }}>
