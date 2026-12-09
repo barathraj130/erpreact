@@ -28,6 +28,13 @@ interface TransactionHistoryModalProps {
   entityName: string;
   /** Called after a round-off is successfully applied, so parent can refresh its list */
   onRoundOffApplied?: () => void;
+  // Merged-ledger context (same owner, separate company entities) — purely
+  // informational here. The ledger/round-off data above always stays this
+  // one customer's own (never the group's), so round-off can never be
+  // posted in excess of what this specific company actually owes.
+  groupBalance?: number;
+  groupMembers?: { id: number; name: string }[];
+  groupSize?: number;
 }
 
 function formatDate(value?: string | null) {
@@ -128,7 +135,11 @@ const TransactionHistoryModal: React.FC<TransactionHistoryModalProps> = ({
   entityId,
   entityName,
   onRoundOffApplied,
+  groupBalance,
+  groupMembers,
+  groupSize,
 }) => {
+  const isMergedGroup = entityType === "customer" && (groupSize || 1) > 1;
   const [supplierLedger, setSupplierLedger] = useState<any>(null);
   const [customerLedger, setCustomerLedger] = useState<CustomerLedgerResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -305,6 +316,12 @@ const TransactionHistoryModal: React.FC<TransactionHistoryModalProps> = ({
             <div class="print-date">Printed: ${new Date().toLocaleString("en-IN")}</div>
           </div>
         </div>
+
+        ${isMergedGroup ? `
+        <div style="background:#eef2ff;border:1px solid #c7d2fe;border-radius:8px;padding:8px 14px;margin-bottom:16px;font-size:11.5px;color:#312e81;">
+          🔗 Merged ledger — combined balance ${fmt(groupBalance || 0)} across: ${(groupMembers || []).map((m) => m.name).join(", ")}.
+          Figures below are this company's own balance only.
+        </div>` : ""}
 
         <div class="summary">
           ${ob !== 0 ? `<div class="summary-card"><div class="summary-label">Opening Balance</div><div class="summary-value" style="color:#6366f1">${fmt(ob)}</div></div>` : ""}
@@ -508,6 +525,16 @@ const TransactionHistoryModal: React.FC<TransactionHistoryModalProps> = ({
                 )}
               </div>
             </div>
+
+            {isMergedGroup && (
+              <div className="thm-info-bar" style={{ background: "#eef2ff", borderColor: "#c7d2fe" }}>
+                <span style={{ fontSize: 14 }}>🔗</span>
+                <div>
+                  <span>Merged ledger — combined balance <strong>{fmt(groupBalance || 0)}</strong> across: {(groupMembers || []).map((m) => m.name).join(", ")}.</span>{" "}
+                  <span style={{ color: "#64748b" }}>Everything below (and any round-off) is still this company's own balance only.</span>
+                </div>
+              </div>
+            )}
 
             <div className="thm-summary-grid">
               {summaryCards.map((card) => (

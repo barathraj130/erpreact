@@ -1008,6 +1008,9 @@ const Customers: React.FC = () => {
           entityId={selectedCustomer.id}
           entityName={selectedCustomer.username}
           onRoundOffApplied={refresh}
+          groupBalance={selectedCustomer.group_balance}
+          groupMembers={selectedCustomer.group_members}
+          groupSize={selectedCustomer.group_size}
         />
       )}
     </div>
