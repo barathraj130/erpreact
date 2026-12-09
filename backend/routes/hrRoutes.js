@@ -560,6 +560,54 @@ router.post("/attendance/mobile", async (req, res) => {
     }
 });
 
+// Same public, no-login QR flow as LEAVE above, generalized to every other
+// Team Hub request type — so the one QR link an employee scans for
+// attendance can also submit any request they'd otherwise need the portal
+// login + Team Hub chat for. Deliberately no "Send To" picker here (LEAVE
+// above has never had one either) — these land in the general Team Hub
+// inbox exactly like an unassigned chat-submitted form does.
+const HUB_FORM_TYPES_PUBLIC = [
+    'advance_request', 'expense_claim', 'asset_request', 'work_from_home',
+    'overtime_request', 'complaint', 'suggestion', 'other',
+];
+
+router.post("/request/mobile", async (req, res) => {
+    const { qr_token, request_type, form_data } = req.body;
+    try {
+        if (!qr_token || !qr_token.startsWith('EMP_')) return res.status(400).json({ error: "Invalid QR" });
+        if (!HUB_FORM_TYPES_PUBLIC.includes(request_type)) return res.status(400).json({ error: "Invalid request type" });
+
+        const parts = qr_token.split('_');
+        const employeeId = parseInt(parts[1]);
+        const employee = await db.pgGet("SELECT id, name, company_id, status FROM employees WHERE id = $1", [employeeId]);
+        if (!employee || employee.status !== 'Active') return res.status(404).json({ error: "Employee inactive/not found" });
+
+        const userRow = await db.pgGet(
+            "SELECT id FROM users WHERE employee_id = $1 AND company_id = $2",
+            [employeeId, employee.company_id]
+        );
+        if (!userRow) {
+            return res.status(400).json({ error: "Your account isn't linked to a portal login yet — ask your admin to submit this request for you." });
+        }
+
+        const row = await db.pgGet(
+            `INSERT INTO hub_forms (company_id, form_type, submitted_by, submitted_by_employee_id, form_data, status)
+             VALUES ($1, $2, $3, $4, $5, 'pending') RETURNING id`,
+            [employee.company_id, request_type, userRow.id, employeeId, JSON.stringify(form_data || {})]
+        );
+
+        return res.json({
+            success: true,
+            message: `Your ${request_type.replace(/_/g, ' ')} was submitted — awaiting approval.`,
+            request_id: row.id,
+            employee_name: employee.name,
+        });
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ error: "Failed to submit request" });
+    }
+});
+
 // ==========================================
 // 4. REPORTS & SUMMARY
 // ==========================================
