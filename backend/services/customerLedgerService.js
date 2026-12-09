@@ -20,6 +20,36 @@ function isReturnInvoice(invoiceType) {
   return normalizeMethod(invoiceType) === "SALES_RETURN";
 }
 
+// Idempotent — adds the column linking a customer to the "root" customer its
+// ledger is merged into (same owner, separate company entities). Null means
+// this customer is either standalone or is itself a root. Kept one level
+// deep only (a root's own ledger_parent_id is always null) so the group for
+// any member is simply COALESCE(ledger_parent_id, id).
+let ledgerParentColumnEnsured = false;
+export async function ensureLedgerParentColumn() {
+  if (ledgerParentColumnEnsured) return;
+  await db.pgRun(`ALTER TABLE users ADD COLUMN IF NOT EXISTS ledger_parent_id INTEGER REFERENCES users(id) ON DELETE SET NULL`).catch(() => {});
+  ledgerParentColumnEnsured = true;
+}
+
+// Returns every customer sharing a merged ledger with customerId (including
+// itself) — just [customerId] if it isn't merged with anything.
+export async function getLedgerGroupMembers(companyId, customerId) {
+  await ensureLedgerParentColumn();
+  const self = await db.pgGet(
+    `SELECT id, ledger_parent_id FROM users WHERE id = $1 AND company_id = $2 AND role IN ('user', 'customer')`,
+    [customerId, companyId],
+  );
+  if (!self) return [];
+  const rootId = self.ledger_parent_id || self.id;
+  return db.pgAll(
+    `SELECT id, username FROM users
+     WHERE company_id = $1 AND role IN ('user', 'customer') AND (id = $2 OR ledger_parent_id = $2)
+     ORDER BY id ASC`,
+    [companyId, rootId],
+  );
+}
+
 export async function getCustomerById(client, customerId, companyId) {
   const res = await client.query(
     `SELECT id, username, role, initial_balance, meta
@@ -828,7 +858,140 @@ export async function deleteCustomerLedgerEvents(client, filters) {
   await client.query(`DELETE FROM transactions WHERE ${clauses.join(" AND ")}`, params);
 }
 
-export async function buildCustomerLedgerStatement(companyId, customerId, filters = {}) {
+// One member's rows/opening-balance/backdated-entries, tagged with who the
+// bill was actually raised to — the building block buildMergedCustomerLedgerStatement
+// combines across every customer in a merged ledger group.
+async function getMemberLedgerPieces(companyId, member, filters) {
+  const customer = await db.pgGet(
+    `SELECT id, username, email, phone, initial_balance, meta
+     FROM users WHERE id = $1 AND company_id = $2 AND role IN ('user', 'customer')`,
+    [member.id, companyId],
+  );
+  if (!customer) return null;
+
+  const meta = safeJson(customer.meta);
+  const openingBalance = toNumber(meta.customer_opening_balance, toNumber(customer.initial_balance));
+  const totals = await getCustomerTotals(companyId, customer.id);
+  const rows = (await getCustomerDerivedRows(companyId, customer.id, filters)).map((row) => ({
+    ...row,
+    billed_to: customer.username,
+    billed_to_id: customer.id,
+  }));
+
+  let backdatedEntries = [];
+  try {
+    const bd = await db.pgAll(
+      `SELECT id, transaction_date, transaction_type, amount, description, backdated_reason
+       FROM backdated_transactions
+       WHERE company_id = $1 AND party_type = 'customer' AND party_id = $2 AND is_reversed = false
+         AND transaction_type NOT IN ('sale', 'payment_made', 'cash_in', 'bank_in', 'payment_received')
+       ORDER BY transaction_date DESC`,
+      [companyId, customer.id],
+    );
+    backdatedEntries = bd.map((e) => ({ ...e, billed_to: customer.username, billed_to_id: customer.id }));
+  } catch (e) { /* table may not exist yet */ }
+
+  return { customer, openingBalance, totals, rows, backdatedEntries };
+}
+
+// Combined ledger across every customer merged into the same group (same
+// real-world owner, separate company entities) — one running balance, each
+// row carrying billed_to/billed_to_id so it's still clear which company the
+// bill was actually raised under. filters (start_date/end_date/payment_method)
+// are applied per-member, same as the single-customer path.
+async function buildMergedCustomerLedgerStatement(companyId, customerId, members, filters) {
+  let combinedOpening = 0, combinedBilled = 0, combinedPaid = 0, combinedReturns = 0;
+  let allRows = [], allBackdated = [];
+  let primary = null;
+
+  for (const member of members) {
+    const piece = await getMemberLedgerPieces(companyId, member, filters);
+    if (!piece) continue;
+    combinedOpening += piece.openingBalance;
+    combinedBilled += piece.totals.total_billed;
+    combinedPaid += piece.totals.total_paid;
+    combinedReturns += piece.totals.total_returns;
+    allRows = allRows.concat(piece.rows);
+    allBackdated = allBackdated.concat(piece.backdatedEntries);
+    if (Number(piece.customer.id) === Number(customerId)) primary = piece.customer;
+  }
+  if (!primary) return null;
+
+  allRows.sort((a, b) => {
+    const da = new Date(a.date), dbd = new Date(b.date);
+    if (da - dbd !== 0) return da - dbd;
+    return new Date(a.sort_created_at) - new Date(b.sort_created_at);
+  });
+
+  let runningBalance = combinedOpening;
+  const statement = allRows.map((row) => {
+    const amount = toNumber(row.amount);
+    const returnEntry = row.type === "RETURN";
+    const debitEntry = row.type === "INVOICE" || row.type === "PAYMENT_TO_CUSTOMER" || row.type === "NSB_GST_TO_CUSTOMER";
+    const debit = debitEntry ? amount : 0;
+    const credit = debitEntry ? 0 : amount;
+    runningBalance += debit;
+    runningBalance -= credit;
+
+    return {
+      ...row,
+      amount,
+      debit,
+      credit,
+      running_balance: runningBalance,
+      payment_method: row.payment_method || null,
+      bank_name:
+        row.payment_method === "BANK" && row.bank_name
+          ? row.bank_name.split("|")[0].trim() || null
+          : null,
+      bank_transaction_id:
+        row.payment_method === "BANK" && row.bank_transaction_id
+          ? row.bank_transaction_id.split("|")[0].trim() || null
+          : null,
+      bank_timestamp: row.bank_timestamp || null,
+      description: returnEntry && row.invoice_number
+        ? `Return / Credit note for Invoice #${row.invoice_number}`
+        : row.type === 'DISCOUNT' && row.invoice_number
+        ? `Discount / Waiver on Invoice #${row.invoice_number}`
+        : row.description,
+    };
+  });
+
+  return {
+    customer: {
+      id: primary.id,
+      name: primary.username,
+      email: primary.email,
+      phone: primary.phone,
+      ledger_id: null,
+    },
+    is_merged: true,
+    group_members: members.map((m) => ({ id: m.id, name: m.username })),
+    summary: {
+      opening_balance: combinedOpening,
+      total_billed: combinedBilled,
+      total_paid: combinedPaid,
+      total_returns: combinedReturns,
+      pending_amount: combinedOpening + combinedBilled - combinedPaid - combinedReturns,
+    },
+    transactions: statement,
+    backdated_entries: allBackdated,
+  };
+}
+
+// `merged` defaults to false — merging must be opt-in. Several callers (debt
+// settlements' outstanding-before snapshot, export-all-ledgers-PDF iterating
+// every customer) need THIS customer's own statement regardless of any group
+// it belongs to; only a human reading one customer's ledger/PDF should ever
+// see the combined view. Pass { merged: true } there, and only there.
+export async function buildCustomerLedgerStatement(companyId, customerId, filters = {}, { merged = false } = {}) {
+  if (merged) {
+    const groupMembers = await getLedgerGroupMembers(companyId, customerId);
+    if (groupMembers.length > 1) {
+      return buildMergedCustomerLedgerStatement(companyId, customerId, groupMembers, filters);
+    }
+  }
+
   const customer = await db.pgGet(
     `SELECT id, username, email, phone, initial_balance, meta
      FROM users

@@ -19,6 +19,9 @@ interface Props {
   onSuccess: () => void;
   customerToEdit?: any;
   initialName?: string;
+  // Every other customer in the active list, so the "Merge Ledger" picker
+  // below can offer them without a separate fetch.
+  allCustomers?: any[];
 }
 
 const styles = {
@@ -204,6 +207,7 @@ const AddCustomerModal: React.FC<Props> = ({
   onSuccess,
   customerToEdit,
   initialName,
+  allCustomers = [],
 }) => {
   const [isMobile, setIsMobile] = useState(window.innerWidth < 640);
 
@@ -234,6 +238,8 @@ const AddCustomerModal: React.FC<Props> = ({
   });
   const [loading, setLoading] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
+  // "" = no change on save; "none" = explicitly unmerge; else a customer id
+  const [ledgerParentId, setLedgerParentId] = useState<number | "" | "none">("");
 
   useEffect(() => {
     if (customerToEdit) {
@@ -256,8 +262,21 @@ const AddCustomerModal: React.FC<Props> = ({
         password: "",
         customer_type: customerToEdit.customer_type === "retail" ? "retail" : "company",
       });
+      setLedgerParentId("");
     }
   }, [customerToEdit]);
+
+  // Valid merge targets: any other customer that is itself a group root
+  // (no parent of its own) — matches the backend's one-level-deep rule.
+  const mergeCandidates = (allCustomers || []).filter(
+    (c) => customerToEdit && c.id !== customerToEdit.id && !c.ledger_parent_id
+  );
+  const alreadyHasChildren = !!customerToEdit && (allCustomers || []).some(
+    (c) => c.ledger_parent_id === customerToEdit.id
+  );
+  const currentParent = customerToEdit?.ledger_parent_id
+    ? (allCustomers || []).find((c) => c.id === customerToEdit.ledger_parent_id)
+    : null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -272,7 +291,13 @@ const AddCustomerModal: React.FC<Props> = ({
       const signedBalance = balanceType === "advance"
         ? -Math.abs(formData.opening_balance)
         : Math.abs(formData.opening_balance);
-      const payload = { ...formData, opening_balance: signedBalance };
+      const payload: any = { ...formData, opening_balance: signedBalance };
+      // Only include ledger_parent_id when the merge picker was actually touched —
+      // omitting it leaves any existing link untouched (backend treats the key's
+      // absence as "no change", not "unmerge").
+      if (ledgerParentId !== "") {
+        payload.ledger_parent_id = ledgerParentId === "none" ? null : Number(ledgerParentId);
+      }
 
       if (customerToEdit) {
         await updateCustomer(customerToEdit.id, payload);
@@ -685,6 +710,44 @@ const AddCustomerModal: React.FC<Props> = ({
                 )}
               </div>
             </div>
+
+            {/* 7. MERGE LEDGER — same real-world owner, separate company entities */}
+            {customerToEdit && (
+              <div style={{ marginTop: "16px" }}>
+                <div style={{ fontSize: "0.75rem", fontWeight: 700, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: "10px" }}>
+                  Merge Ledger
+                </div>
+                {alreadyHasChildren ? (
+                  <div style={{ fontSize: "12px", color: "#64748b", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "10px 12px" }}>
+                    Other customers are already merged under this one — unmerge them first to link this customer elsewhere.
+                  </div>
+                ) : (
+                  <>
+                    <label style={styles.label}>
+                      {currentParent ? `Currently merged with "${currentParent.nickname || currentParent.username}"` : "Same owner as another customer?"}
+                    </label>
+                    <select
+                      value={ledgerParentId === "" ? (customerToEdit.ledger_parent_id || "") : ledgerParentId}
+                      onChange={(e) => setLedgerParentId(e.target.value === "" ? "none" : Number(e.target.value))}
+                      style={{
+                        width: "100%", padding: "10px 12px", border: "1.5px solid #e2e8f0",
+                        borderRadius: "10px", fontSize: "13px", background: "#f8fafc", color: "#0f172a",
+                        outline: "none", cursor: "pointer",
+                      }}
+                    >
+                      <option value="">— Not merged —</option>
+                      {mergeCandidates.map((c) => (
+                        <option key={c.id} value={c.id}>{c.nickname || c.username}</option>
+                      ))}
+                    </select>
+                    <p style={{ fontSize: "0.75rem", color: "#64748b", margin: "6px 0 0" }}>
+                      Combines this customer's outstanding balance into the selected one's ledger for display,
+                      while every bill still shows which company it was actually raised under.
+                    </p>
+                  </>
+                )}
+              </div>
+            )}
           </form>
         </div>
 

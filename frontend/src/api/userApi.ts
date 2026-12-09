@@ -24,6 +24,14 @@ export interface Customer {
   gstin?: string;
   state_code?: string;
   created_at: string;
+  // Merged ledger (same real-world owner, separate company entities) —
+  // ledger_parent_id is set on every member except the group's root.
+  // group_balance/group_size/group_members are only meaningful when
+  // group_size > 1; remaining_balance above stays this customer's own.
+  ledger_parent_id?: number | null;
+  group_balance?: number;
+  group_size?: number;
+  group_members?: { id: number; name: string }[];
 }
 
 interface ApiResponse {
@@ -48,6 +56,9 @@ export interface CustomerLedgerEntry {
   bank_transaction_id?: string | null;
   bank_timestamp?: string | null;
   running_balance: number;
+  // Which company the bill was actually raised under — only meaningful when
+  // this statement is_merged (set on every row, same value for a standalone customer).
+  billed_to?: string | null;
 }
 
 export interface CustomerLedgerResponse {
@@ -58,6 +69,11 @@ export interface CustomerLedgerResponse {
     phone?: string | null;
     ledger_id?: number | null;
   };
+  // True when this statement combines every customer merged into one ledger
+  // group — group_members lists who, and each transaction's billed_to says
+  // which one a given entry belongs to.
+  is_merged?: boolean;
+  group_members?: { id: number; name: string }[];
   summary: {
     opening_balance: number;
     total_billed: number;

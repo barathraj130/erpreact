@@ -7,6 +7,7 @@ import authMiddleware from "../middlewares/jwtAuthMiddleware.js";
 import {
     buildCustomerLedgerStatement,
     ensureCustomerLedgerMetadata,
+    ensureLedgerParentColumn,
     recomputeCustomerBalance,
 } from "../services/customerLedgerService.js";
 
@@ -314,32 +315,42 @@ router.get("/", authMiddleware, checkPermission("Sales", "view_invoices"), async
     try {
         await ensureCustomerTypeColumn();
         await ensureCustomerDefaultColumn();
+        await ensureLedgerParentColumn();
         const params = [companyId];
         let branchClause = '';
         if (scope === 'all') {
             // no filter — company-wide across every branch
         } else if (branchFilterRaw !== undefined) {
             params.push(parseInt(branchFilterRaw));
-            branchClause = ` AND u.branch_id = $${params.length}`;
+            branchClause = ` AND branch_id = $${params.length}`;
         } else if (req.user.branch_id) {
             params.push(req.user.branch_id);
-            branchClause = ` AND u.branch_id = $${params.length}`;
+            branchClause = ` AND branch_id = $${params.length}`;
         } else {
-            branchClause = ` AND u.branch_id IS NULL`;
+            branchClause = ` AND branch_id IS NULL`;
         }
 
         let customerTypeClause = '';
         if (customerTypeFilter === 'retail' || customerTypeFilter === 'company') {
             params.push(customerTypeFilter);
-            customerTypeClause = ` AND COALESCE(u.customer_type, 'company') = $${params.length}`;
+            customerTypeClause = ` AND customer_type = $${params.length}`;
         }
 
+        // Merged-ledger group balance/members — computed from `base` (every
+        // company customer, unfiltered) BEFORE the branch/customer_type filters
+        // below, so a group is correct even when its members sit in different
+        // branches or tabs. remaining_balance itself (per-row) is untouched —
+        // top cards, Export Excel, Send Reminders and Sync Balances all keep
+        // using it as-is and must never sum group_balance instead (that would
+        // double-count every merged customer once per group member).
         const users = await db.pgAll(`
+            WITH base AS (
             SELECT
                 u.id, u.username, u.nickname, u.email, u.phone, u.role, u.gstin,
                 u.address_line1, u.city_pincode, u.state, u.state_code,
                 u.branch_id, b.branch_name, COALESCE(u.customer_type, 'company') AS customer_type,
-                u.is_default,
+                u.is_default, u.ledger_parent_id,
+                COALESCE(u.ledger_parent_id, u.id) AS group_key,
                 -- Use the effective opening balance (meta takes priority over raw column).
                 -- This ensures the Edit Customer form shows the same value used in outstanding calculations.
                 COALESCE((u.meta->>'customer_opening_balance')::NUMERIC, COALESCE(u.initial_balance, 0)) AS initial_balance,
@@ -410,8 +421,17 @@ router.get("/", authMiddleware, checkPermission("Sales", "view_invoices"), async
                 ), 0) as remaining_balance
             FROM users u
             LEFT JOIN branches b ON b.id = u.branch_id
-            WHERE u.role IN ('user', 'customer') AND u.company_id = $1${branchClause}${customerTypeClause}
-            ORDER BY u.is_default DESC, u.id ASC
+            WHERE u.role IN ('user', 'customer') AND u.company_id = $1
+            )
+            SELECT base.*,
+                SUM(remaining_balance) OVER (PARTITION BY group_key) AS group_balance,
+                COUNT(*) OVER (PARTITION BY group_key) AS group_size,
+                array_agg(json_build_object('id', id, 'name', COALESCE(nickname, username)))
+                    OVER (PARTITION BY group_key ORDER BY id
+                          ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS group_members
+            FROM base
+            WHERE 1=1${branchClause}${customerTypeClause}
+            ORDER BY is_default DESC, id ASC
         `, params);
         res.json(users);
     } catch (err) {
@@ -542,6 +562,37 @@ router.put("/:id", authMiddleware, checkPermission("Sales", "edit_invoices"), as
         password, // ✅ Optional Password Reset
         customer_type
     } = req.body;
+    const companyId = req.user.active_company_id;
+    const customerId = req.params.id;
+
+    // Merge/unmerge ledger with another customer (same real-world owner,
+    // separate company entities). Only touched when the key is present —
+    // omitting it from the payload leaves the existing link untouched.
+    // Kept one level deep (no chains): a target must not itself be a child,
+    // and a customer with others already merged under it can't become a
+    // child elsewhere, so COALESCE(ledger_parent_id, id) always identifies
+    // the whole group from any member.
+    if (Object.prototype.hasOwnProperty.call(req.body, "ledger_parent_id")) {
+        await ensureLedgerParentColumn();
+        const newParentId = req.body.ledger_parent_id ? Number(req.body.ledger_parent_id) : null;
+        if (newParentId) {
+            if (newParentId === Number(customerId)) {
+                return res.status(400).json({ error: "A customer cannot be merged with itself." });
+            }
+            const parent = await db.pgGet(
+                `SELECT id, ledger_parent_id FROM users WHERE id = $1 AND company_id = $2 AND role IN ('user','customer')`,
+                [newParentId, companyId]
+            );
+            if (!parent) return res.status(404).json({ error: "The selected customer to merge with was not found." });
+            if (parent.ledger_parent_id) return res.status(400).json({ error: "That customer is already merged under another customer. Unmerge it first." });
+
+            const hasChildren = await db.pgGet(
+                `SELECT id FROM users WHERE ledger_parent_id = $1 AND company_id = $2 LIMIT 1`,
+                [customerId, companyId]
+            );
+            if (hasChildren) return res.status(400).json({ error: "This customer already has other customers merged under it. Unmerge those first." });
+        }
+    }
 
     let client;
     try {
@@ -600,6 +651,14 @@ router.put("/:id", authMiddleware, checkPermission("Sales", "edit_invoices"), as
                     [JSON.stringify(updatedMeta), req.params.id, req.user.active_company_id]
                 );
             }
+        }
+
+        if (Object.prototype.hasOwnProperty.call(req.body, "ledger_parent_id")) {
+            const newParentId = req.body.ledger_parent_id ? Number(req.body.ledger_parent_id) : null;
+            await client.query(
+                `UPDATE users SET ledger_parent_id = $1 WHERE id = $2 AND company_id = $3`,
+                [newParentId, customerId, companyId]
+            );
         }
 
         await ensureCustomerLedgerMetadata(client, req.params.id, req.user.active_company_id);
@@ -663,6 +722,9 @@ router.post("/recompute-all-balances", authMiddleware, async (req, res) => {
 
 router.get("/:id/ledger", authMiddleware, checkPermission("Sales", "view_invoices"), async (req, res) => {
     try {
+        // Stays unmerged (per-customer) — this endpoint backs TransactionHistoryModal's
+        // round-off action and NewSettlement.tsx, both of which bound/post an amount
+        // against this one customer's own balance, not a merged group's.
         const statement = await buildCustomerLedgerStatement(req.user.active_company_id, Number(req.params.id), req.query);
         if (!statement) return res.status(404).json({ error: "Customer not found" });
         res.json(statement);

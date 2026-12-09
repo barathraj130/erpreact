@@ -70,7 +70,7 @@ const TYPE_LABELS = {
     DISCOUNT: "Discount",
 };
 
-function renderCustomerSection(customer, summary, transactions, isFirst) {
+function renderCustomerSection(customer, summary, transactions, isFirst, isMerged, groupMembers) {
     const rows = transactions.map((t) => {
         const debit = Number(t.debit) || 0;
         const credit = Number(t.credit) || 0;
@@ -79,6 +79,7 @@ function renderCustomerSection(customer, summary, transactions, isFirst) {
       <tr>
         <td>${esc(fmtDate(t.date))}</td>
         <td>${esc(t.description || "")}${t.invoice_number ? ` <span class="muted">#${esc(t.invoice_number)}</span>` : ""}</td>
+        ${isMerged ? `<td>${esc(t.billed_to || "—")}</td>` : ""}
         <td class="center">${esc(TYPE_LABELS[t.type] || t.type)}</td>
         <td class="right debit">${debit > 0 ? esc(fmtMoney(debit)) : "—"}</td>
         <td class="right credit">${credit > 0 ? esc(fmtMoney(credit)) : "—"}</td>
@@ -98,6 +99,7 @@ function renderCustomerSection(customer, summary, transactions, isFirst) {
           <div class="customer-meta">
             ${customer.phone ? `<span>📞 ${esc(customer.phone)}</span>` : ""}
             ${customer.email ? `<span>✉ ${esc(customer.email)}</span>` : ""}
+            ${isMerged ? `<span>🔗 Merged ledger — ${esc((groupMembers || []).map((m) => m.name).join(", "))}</span>` : ""}
           </div>
         </div>
         <div class="closing-box">
@@ -118,7 +120,7 @@ function renderCustomerSection(customer, summary, transactions, isFirst) {
         : `<table class="ledger-table">
             <thead>
               <tr>
-                <th>Date</th><th>Description</th><th class="center">Type</th>
+                <th>Date</th><th>Description</th>${isMerged ? "<th>Billed To</th>" : ""}<th class="center">Type</th>
                 <th class="right">Debit (Dr)</th><th class="right">Credit (Cr)</th><th class="right">Balance</th>
               </tr>
             </thead>
@@ -252,11 +254,11 @@ router.get("/export-all-pdf", authMiddleware, async (req, res) => {
 router.get("/:id/pdf", authMiddleware, checkPermission("Sales", "view_invoices"), async (req, res) => {
     try {
         const companyId = req.user.active_company_id;
-        const statement = await buildCustomerLedgerStatement(companyId, Number(req.params.id));
+        const statement = await buildCustomerLedgerStatement(companyId, Number(req.params.id), {}, { merged: true });
         if (!statement) return res.status(404).json({ error: "Customer not found" });
 
         const co = await resolveCompanyBranding(companyId);
-        const section = renderCustomerSection(statement.customer, statement.summary, statement.transactions, true);
+        const section = renderCustomerSection(statement.customer, statement.summary, statement.transactions, true, statement.is_merged, statement.group_members);
         const html = renderDocumentHTML(co, [section], { showCover: false });
 
         const pdfBuffer = await renderPdf(html);

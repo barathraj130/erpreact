@@ -551,9 +551,20 @@ const Customers: React.FC = () => {
                   {(() => {
                     const bal = Number(user.remaining_balance || 0);
                     const isAdvance = bal < 0;
+                    const merged = (user.group_size || 1) > 1;
                     return (
-                      <span style={{ fontWeight: 600, fontSize: "13px", color: isAdvance ? "#16a34a" : bal > 0 ? "#dc2626" : "var(--text-3)" }}>
-                        {isAdvance ? `ADV ₹${Math.abs(bal).toLocaleString("en-IN")}` : `₹${bal.toLocaleString("en-IN")}`}
+                      <span style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "2px" }}>
+                        <span style={{ fontWeight: 600, fontSize: "13px", color: isAdvance ? "#16a34a" : bal > 0 ? "#dc2626" : "var(--text-3)" }}>
+                          {isAdvance ? `ADV ₹${Math.abs(bal).toLocaleString("en-IN")}` : `₹${bal.toLocaleString("en-IN")}`}
+                        </span>
+                        {merged && (
+                          <span
+                            title={`Merged with: ${(user.group_members || []).map((m: any) => m.name).join(', ')}`}
+                            style={{ fontSize: "10px", fontWeight: 700, color: "#6366f1" }}
+                          >
+                            🔗 Group: ₹{Number(user.group_balance || 0).toLocaleString("en-IN")}
+                          </span>
+                        )}
                       </span>
                     );
                   })()}
@@ -714,6 +725,7 @@ const Customers: React.FC = () => {
                       {(() => {
                         const bal = Number(user.remaining_balance || 0);
                         const isAdvance = bal < 0;
+                        const merged = (user.group_size || 1) > 1;
                         return (
                           <div>
                             <span className="font-bold" style={{ color: isAdvance ? "#16a34a" : bal > 0 ? "#dc2626" : "var(--text-3)" }}>
@@ -721,6 +733,14 @@ const Customers: React.FC = () => {
                             </span>
                             {isAdvance && <div style={{ fontSize: "10px", color: "#16a34a", fontWeight: 600 }}>ADVANCE</div>}
                             {bal > 0 && <div style={{ fontSize: "10px", color: "#dc2626", fontWeight: 600 }}>OUTSTANDING</div>}
+                            {merged && (
+                              <div
+                                title={`Merged with: ${(user.group_members || []).map((m: any) => m.name).join(', ')}`}
+                                style={{ fontSize: "10px", fontWeight: 700, color: "#6366f1", marginTop: "2px" }}
+                              >
+                                🔗 Group: ₹{Number(user.group_balance || 0).toLocaleString("en-IN")}
+                              </div>
+                            )}
                           </div>
                         );
                       })()}
@@ -880,6 +900,7 @@ const Customers: React.FC = () => {
           onClose={handleModalClose}
           onSuccess={refresh}
           customerToEdit={customerToEdit}
+          allCustomers={customers}
         />
       )}
 

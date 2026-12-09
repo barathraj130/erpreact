@@ -927,11 +927,13 @@ router.get('/party/:type/:id', authMiddleware, async (req, res) => {
         // postings are best-effort and routinely skipped) — it was showing
         // "No transactions found" / all-zero for real, active accounts.
         if (type === 'customer') {
-            const statement = await buildCustomerLedgerStatement(companyId, Number(id), req.query);
+            const statement = await buildCustomerLedgerStatement(companyId, Number(id), req.query, { merged: true });
             if (!statement) return res.status(404).json({ error: "Party not found" });
             return res.json({
                 party_name: statement.customer.name,
                 account_name: statement.customer.name,
+                is_merged: !!statement.is_merged,
+                group_members: statement.group_members || null,
                 summary: {
                     opening_balance: statement.summary.opening_balance,
                     total_debit: statement.summary.total_billed,
@@ -948,6 +950,7 @@ router.get('/party/:type/:id', authMiddleware, async (req, res) => {
                     credit: t.credit,
                     running_balance: t.running_balance,
                     payment_method: t.payment_method,
+                    billed_to: t.billed_to || null,
                 })),
             });
         }

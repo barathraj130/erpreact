@@ -13,6 +13,7 @@ interface LedgerEntry {
   debit: number;
   credit: number;
   running_balance: number;
+  billed_to?: string | null;
 }
 
 const LedgerViewer: React.FC<{ type: 'supplier' | 'customer' | 'lender' | 'employee' | 'broker' }> = ({ type }) => {
@@ -123,6 +124,11 @@ const LedgerViewer: React.FC<{ type: 'supplier' | 'customer' | 'lender' | 'emplo
           <div>
             <h1>{data.party_name}</h1>
             <p className="subtitle">{type.toUpperCase()} LEDGER | {data.account_name}</p>
+            {data.is_merged && (
+              <p style={{ margin: '4px 0 0', fontSize: '12px', fontWeight: 700, color: '#6366f1' }}>
+                🔗 Merged ledger — combines {(data.group_members || []).map((m: any) => m.name).join(', ')}
+              </p>
+            )}
           </div>
         </div>
         <div className="header-actions" style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -194,6 +200,7 @@ const LedgerViewer: React.FC<{ type: 'supplier' | 'customer' | 'lender' | 'emplo
             <tr>
               <th>Date</th>
               <th>Particulars</th>
+              {data.is_merged && <th>Billed To</th>}
               <th>Ref Type</th>
               <th>Debit (DR)</th>
               <th>Credit (CR)</th>
@@ -203,7 +210,7 @@ const LedgerViewer: React.FC<{ type: 'supplier' | 'customer' | 'lender' | 'emplo
           </thead>
           <tbody>
             {data.transactions.length === 0 ? (
-              <tr><td colSpan={7} className="text-center">No transactions found</td></tr>
+              <tr><td colSpan={data.is_merged ? 8 : 7} className="text-center">No transactions found</td></tr>
             ) : (
               data.transactions.map((row: LedgerEntry) => (
                 <tr key={row.id}>
@@ -212,6 +219,7 @@ const LedgerViewer: React.FC<{ type: 'supplier' | 'customer' | 'lender' | 'emplo
                     {row.tx_desc}
                     {row.reference_id && <span className="ref-tag">#{row.reference_id}</span>}
                   </td>
+                  {data.is_merged && <td>{row.billed_to || '—'}</td>}
                   <td><span className="badge">{row.reference_type}</span></td>
                   <td className="amount debit">{row.debit > 0 ? `₹${parseFloat(row.debit.toString()).toLocaleString()}` : '-'}</td>
                   <td className="amount credit">{row.credit > 0 ? `₹${parseFloat(row.credit.toString()).toLocaleString()}` : '-'}</td>
