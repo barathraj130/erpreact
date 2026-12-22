@@ -343,15 +343,15 @@ router.get("/", authMiddleware, checkAccess('Sales', 'view_invoices'), async (re
                  WHEN UPPER(COALESCE(i.invoice_type,'')) IN ('NON_TAX_INVOICE','RETAIL_SALE','GIFTED_ITEM','NSB_INVOICE')
                     OR i.invoice_number LIKE 'INV/%'
                  THEN COALESCE(
-                   (SELECT SUM(li2.taxable_value) FROM invoice_line_items li2 WHERE li2.invoice_id = i.id AND COALESCE(li2.is_return, false) = false),
-                   i.sub_total,
+                   (SELECT SUM(li2.taxable_value) FROM invoice_line_items li2 WHERE li2.invoice_id = i.id AND COALESCE(li2.is_return, false) = false) + COALESCE(i.bundle_charges, 0),
+                   i.sub_total + COALESCE(i.bundle_charges, 0),
                    i.total_amount
                  )
                  ELSE COALESCE(
-                   (SELECT SUM(li2.line_total) FROM invoice_line_items li2 WHERE li2.invoice_id = i.id AND COALESCE(li2.is_return, false) = false),
+                   (SELECT SUM(li2.line_total) FROM invoice_line_items li2 WHERE li2.invoice_id = i.id AND COALESCE(li2.is_return, false) = false) + COALESCE(i.bundle_charges, 0),
                    i.total_amount
                  )
-               END + COALESCE(i.bundle_charges, 0) AS total_amount,
+               END AS total_amount,
                COALESCE(json_agg(li.*) FILTER (WHERE li.id IS NOT NULL), '[]') AS line_items
         FROM invoices i
         LEFT JOIN invoice_line_items li ON li.invoice_id = i.id
