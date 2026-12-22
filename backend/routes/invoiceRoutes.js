@@ -335,7 +335,7 @@ router.get("/", authMiddleware, checkAccess('Sales', 'view_invoices'), async (re
                i.customer_id, i.notes, i.paid_amount, i.discount_amount,
                i.cgst_total, i.sgst_total, i.igst_total, i.tax_total,
                i.sub_total, i.vehicle_number, i.transportation_mode, i.date_of_supply,
-               i.reverse_charge, i.bundles_count, i.bill_purpose, i.series_prefix,
+               i.reverse_charge, i.bundles_count, i.bundle_charges, i.bill_purpose, i.series_prefix,
                i.walk_in_name,
                i.created_at, i.updated_at,
                COALESCE(u.nickname, u.username) as customer_name,
@@ -343,12 +343,12 @@ router.get("/", authMiddleware, checkAccess('Sales', 'view_invoices'), async (re
                  WHEN UPPER(COALESCE(i.invoice_type,'')) IN ('NON_TAX_INVOICE','RETAIL_SALE','GIFTED_ITEM','NSB_INVOICE')
                     OR i.invoice_number LIKE 'INV/%'
                  THEN COALESCE(
-                   (SELECT SUM(li2.taxable_value) FROM invoice_line_items li2 WHERE li2.invoice_id = i.id AND COALESCE(li2.is_return, false) = false),
-                   i.sub_total,
+                   (SELECT SUM(li2.taxable_value) FROM invoice_line_items li2 WHERE li2.invoice_id = i.id AND COALESCE(li2.is_return, false) = false) + COALESCE(i.bundle_charges, 0),
+                   i.sub_total + COALESCE(i.bundle_charges, 0),
                    i.total_amount
                  )
                  ELSE COALESCE(
-                   (SELECT SUM(li2.line_total) FROM invoice_line_items li2 WHERE li2.invoice_id = i.id AND COALESCE(li2.is_return, false) = false),
+                   (SELECT SUM(li2.line_total) FROM invoice_line_items li2 WHERE li2.invoice_id = i.id AND COALESCE(li2.is_return, false) = false) + COALESCE(i.bundle_charges, 0),
                    i.total_amount
                  )
                END AS total_amount,

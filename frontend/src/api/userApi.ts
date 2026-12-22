@@ -59,6 +59,7 @@ export interface CustomerLedgerEntry {
   // Which company the bill was actually raised under — only meaningful when
   // this statement is_merged (set on every row, same value for a standalone customer).
   billed_to?: string | null;
+  billed_to_id?: number | null;
 }
 
 export interface CustomerLedgerResponse {
@@ -184,9 +185,10 @@ export const setCustomerDefault = async (id: number, isDefault: boolean): Promis
 
 export const fetchCustomerLedger = async (
   id: number,
-  filters?: { start_date?: string; end_date?: string; payment_method?: string },
+  filters?: { start_date?: string; end_date?: string; payment_method?: string; merged?: boolean },
 ): Promise<CustomerLedgerResponse> => {
   const params = new URLSearchParams();
+  if (filters?.merged) params.set("merged", "1");
   if (filters?.start_date) params.set("start_date", filters.start_date);
   if (filters?.end_date) params.set("end_date", filters.end_date);
   if (filters?.payment_method) params.set("payment_method", filters.payment_method);
