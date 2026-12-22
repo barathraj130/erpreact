@@ -145,10 +145,13 @@ function buildPrintHTML(p: {
   // header/total rows (~56px) that's ~557px, i.e. ~30 rows, to reach the
   // bottom of the page for a small/empty invoice. Matches InvoicePreview's
   // on-screen count exactly so Print Preview and the real printout agree.
+  // This is only the starting count: long product names wrap to 2-3 lines, so
+  // the script at the end of <body> measures the real height and drops filler
+  // rows (then scales down, if it must) until the invoice fits one A4 page.
   const EMPTY_ROWS = 30;
   const emptyCount = Math.max(0, EMPTY_ROWS - rows.length);
   const emptyRowsHTML = Array(emptyCount).fill(`
-    <tr style="height:18px">
+    <tr class="filler" style="height:18px">
       ${Array(colCount).fill('<td style="border:1px solid #000;padding:1px 3px"></td>').join("")}
     </tr>`).join("");
 
@@ -162,6 +165,8 @@ function buildPrintHTML(p: {
     @page { size: A4; margin: 6mm 8mm; }
     body { font-family: Arial, sans-serif; font-size: 10px; color: #000; background: white; }
     table { width: 100%; border-collapse: collapse; }
+    /* A4 minus the side margins, so on-screen measuring wraps text exactly as print does */
+    body { width: 194mm; }
     @media print { body { margin: 0; } }
   </style>
 </head>
@@ -386,6 +391,17 @@ function buildPrintHTML(p: {
 
   </div>
 </div>
+<script>
+  (function () {
+    var MAX = 1060; // px: A4 content height is 285mm (~1077px), less a safety margin
+    var sheet = document.body.firstElementChild;
+    var height = function () { return sheet.getBoundingClientRect().height; };
+    var filler = Array.prototype.slice.call(document.querySelectorAll("tr.filler"));
+    while (height() > MAX && filler.length) filler.pop().remove();
+    // Many items: shrink to fit, but never below a readable size (it then paginates).
+    for (var z = 0.98; height() > MAX && z >= 0.6; z -= 0.02) sheet.style.zoom = z;
+  })();
+</script>
 </body>
 </html>`;
 }
