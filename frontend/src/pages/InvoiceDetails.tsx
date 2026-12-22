@@ -78,9 +78,11 @@ function buildPrintHTML(p: {
   resolvedCustomerStateCode?: string;
   totalTaxable: number; totalCGST: number; totalSGST: number; totalIGST: number;
   totalGST: number; grandTotal: number; totalQty: number;
+  itemsTotal: number; bundleCharges: number;
 }): string {
   const { data, rows, isNonTax, isSameState,
-    totalTaxable, totalCGST, totalSGST, totalIGST, totalGST, grandTotal, totalQty } = p;
+    totalTaxable, totalCGST, totalSGST, totalIGST, totalGST, grandTotal, totalQty,
+    itemsTotal, bundleCharges } = p;
   const custStateCode = p.resolvedCustomerStateCode || resolveCustomerStateCode(data);
 
   const cgstRate = totalTaxable > 0 ? ((totalCGST / totalTaxable) * 100).toFixed(2) : "0.00";
@@ -272,7 +274,7 @@ function buildPrintHTML(p: {
         <td style="border:1px solid #000;padding:3px 4px;text-align:right">${fmtInt(totalQty)}</td>
         <td style="border:1px solid #000;padding:3px 4px"></td>
         <td style="border:1px solid #000;padding:3px 4px;text-align:right">${fmtInt(totalTaxable)}</td>
-        <td style="border:1px solid #000;padding:3px 4px;text-align:right;font-weight:700">${fmtInt(grandTotal)}</td>
+        <td style="border:1px solid #000;padding:3px 4px;text-align:right;font-weight:700">${fmtInt(itemsTotal)}</td>
       </tr>` : `
       <tr style="font-weight:700;background:#f5f5f5;font-size:10px">
         <td colspan="4" style="border:1px solid #000;padding:3px 4px;text-align:center">Total</td>
@@ -287,7 +289,7 @@ function buildPrintHTML(p: {
         <td style="border:1px solid #000;padding:3px 4px;text-align:right">${fmtInt(totalSGST)}</td>
         <td style="border:1px solid #000;padding:3px 4px;text-align:right">—</td>
         <td style="border:1px solid #000;padding:3px 4px;text-align:right">${fmtInt(totalIGST)}</td>
-        <td style="border:1px solid #000;padding:3px 4px;text-align:right;font-weight:700">${fmtInt(grandTotal)}</td>
+        <td style="border:1px solid #000;padding:3px 4px;text-align:right;font-weight:700">${fmtInt(itemsTotal)}</td>
       </tr>`}
     </tbody>
   </table>
@@ -356,6 +358,12 @@ function buildPrintHTML(p: {
           <td style="padding:2px 4px"><b>Tax Amount: &nbsp; GST</b></td>
           <td style="padding:2px 4px;text-align:center">:</td>
           <td style="padding:2px 4px;text-align:right;font-weight:700">${fmtInt(totalGST)}</td>
+        </tr>` : ""}
+        ${bundleCharges > 0 ? `
+        <tr>
+          <td style="padding:2px 4px">Add: &nbsp; Bundle / Packing Charges</td>
+          <td style="padding:2px 4px;text-align:center">:</td>
+          <td style="padding:2px 4px;text-align:right;font-weight:600">${fmtInt(bundleCharges)}</td>
         </tr>` : ""}
         <tr style="border-top:1.5px solid #000">
           <td style="padding:3px 4px;font-weight:700">Total Amount After Tax</td>
@@ -535,8 +543,11 @@ const InvoiceDetails: React.FC = () => {
   });
 
   const totalGST = totalCGST + totalSGST + totalIGST;
-  // grandTotal = pure sale total (taxable + GST), NO returns/discounts
-  const grandTotal = totalTaxable + totalGST;
+  // itemsTotal = pure sale total (taxable + GST), NO returns/discounts.
+  // grandTotal adds the flat bundle/packing charges (no GST on them).
+  const itemsTotal = totalTaxable + totalGST;
+  const bundleCharges = Math.max(0, Number(data.bundle_charges) || 0);
+  const grandTotal = itemsTotal + bundleCharges;
   const cgstRate = totalTaxable > 0 ? ((totalCGST / totalTaxable) * 100).toFixed(2) : "0.00";
   const sgstRate = totalTaxable > 0 ? ((totalSGST / totalTaxable) * 100).toFixed(2) : "0.00";
   const igstRate = totalTaxable > 0 ? ((totalIGST / totalTaxable) * 100).toFixed(2) : "0.00";
@@ -544,7 +555,7 @@ const InvoiceDetails: React.FC = () => {
   const emptyCount = Math.max(0, EMPTY_ROWS - rows.length);
 
   const doPrint = () => {
-    const html = buildPrintHTML({ data, rows, isNonTax, isSameState, resolvedCustomerStateCode, totalTaxable, totalCGST, totalSGST, totalIGST, totalGST, grandTotal, totalQty });
+    const html = buildPrintHTML({ data, rows, isNonTax, isSameState, resolvedCustomerStateCode, totalTaxable, totalCGST, totalSGST, totalIGST, totalGST, grandTotal, totalQty, itemsTotal, bundleCharges });
     const w = window.open("", "_blank", "width=900,height=700");
     if (!w) { alert("Please allow popups to print."); return; }
     w.document.write(html);
@@ -691,7 +702,7 @@ const InvoiceDetails: React.FC = () => {
             <td style={{ ...TD, textAlign: "right" }}>{isNonTax ? 0 : fmtInt(totalSGST)}</td>
             <td style={{ ...TD, textAlign: "right" }}>0</td>
             <td style={{ ...TD, textAlign: "right" }}>{isNonTax ? 0 : fmtInt(totalIGST)}</td>
-            <td style={{ ...TD, textAlign: "right", fontWeight: 700 }}>{fmtInt(grandTotal)}</td>
+            <td style={{ ...TD, textAlign: "right", fontWeight: 700 }}>{fmtInt(itemsTotal)}</td>
           </tr>
         </tbody>
       </table>
@@ -731,6 +742,7 @@ const InvoiceDetails: React.FC = () => {
                 <tr><td style={{ padding: "2px 4px" }}>Add: &nbsp; IGST &nbsp; {igstRate}%</td><td style={{ padding: "2px", textAlign: "center" }}>:</td><td style={{ padding: "2px 4px", textAlign: "right", fontWeight: 600 }}>{fmtInt(totalIGST)}</td></tr>
               </>}
               {!isNonTax && <tr style={{ borderTop: "1px solid #ccc" }}><td style={{ padding: "2px 4px" }}><b>Tax Amount: &nbsp; GST</b></td><td style={{ padding: "2px", textAlign: "center" }}>:</td><td style={{ padding: "2px 4px", textAlign: "right", fontWeight: 700 }}>{fmtInt(totalGST)}</td></tr>}
+              {bundleCharges > 0 && <tr><td style={{ padding: "2px 4px" }}>Add: &nbsp; Bundle / Packing Charges</td><td style={{ padding: "2px", textAlign: "center" }}>:</td><td style={{ padding: "2px 4px", textAlign: "right", fontWeight: 600 }}>{fmtInt(bundleCharges)}</td></tr>}
               <tr style={{ borderTop: "2px solid #000" }}><td style={{ padding: "3px 4px", fontWeight: 700 }}>Total Amount After Tax</td><td style={{ padding: "3px 2px", textAlign: "center", fontWeight: 700 }}>:</td><td style={{ padding: "3px 4px", textAlign: "right", fontWeight: 700, fontSize: "12px" }}>{fmtInt(grandTotal)}</td></tr>
             </tbody>
           </table>

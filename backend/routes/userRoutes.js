@@ -722,10 +722,12 @@ router.post("/recompute-all-balances", authMiddleware, async (req, res) => {
 
 router.get("/:id/ledger", authMiddleware, checkPermission("Sales", "view_invoices"), async (req, res) => {
     try {
-        // Stays unmerged (per-customer) — this endpoint backs TransactionHistoryModal's
-        // round-off action and NewSettlement.tsx, both of which bound/post an amount
-        // against this one customer's own balance, not a merged group's.
-        const statement = await buildCustomerLedgerStatement(req.user.active_company_id, Number(req.params.id), req.query);
+        // Unmerged (per-customer) by default — NewSettlement.tsx and the History
+        // modal's round-off bound/post an amount against this one customer's own
+        // balance, not a merged group's. Only a read-only view may opt in with
+        // ?merged=1 (the History modal's "Combined" view, which disables round-off).
+        const wantMerged = req.query.merged === '1' || req.query.merged === 'true';
+        const statement = await buildCustomerLedgerStatement(req.user.active_company_id, Number(req.params.id), req.query, { merged: wantMerged });
         if (!statement) return res.status(404).json({ error: "Customer not found" });
         res.json(statement);
     } catch (err) {

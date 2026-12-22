@@ -195,6 +195,7 @@ const EditInvoice: React.FC = () => {
   const [showBackdateModal, setShowBackdateModal] = useState(false);
   const [pendingUpdatePayload, setPendingUpdatePayload] = useState<any>(null);
 
+  const [bundleCharges, setBundleCharges] = useState<number>(0);
   const [meta, setMeta] = useState({
     invoiceDate: new Date().toISOString().slice(0, 10),
     vehicleNumber: "",
@@ -273,6 +274,7 @@ const EditInvoice: React.FC = () => {
             setNotes(inv.notes || "");
             setAmountPaidAlready(Number(inv.paid_amount) || 0);
             setEditDiscount(Number(inv.discount_amount) || 0);
+            setBundleCharges(Number(inv.bundle_charges) || 0);
             setRetailCustomerName(inv.walk_in_name || "");
 
             setMeta({
@@ -375,7 +377,9 @@ const EditInvoice: React.FC = () => {
   });
 
   const totalGST = totalCGST + totalSGST + totalIGST;
-  const grandTotal = totalTaxable + totalGST;
+  const itemsTotal = totalTaxable + totalGST;
+  // Bundle / packing charges: flat amount added after GST (same as CreateInvoice).
+  const grandTotal = itemsTotal + (Number(bundleCharges) || 0);
 
   // Calculate total from all payments being made now (New payments)
   const paymentNow = payments.reduce((sum, p) => sum + (p.amount || 0), 0);
@@ -494,6 +498,7 @@ const EditInvoice: React.FC = () => {
         reverse_charge: meta.reverseCharge,
       },
       bundles_count: Number(meta.bundles) || 0,
+      bundle_charges: Number(bundleCharges) || 0,
       discount_amount: editDiscount,
       walk_in_name: invoiceType === "RETAIL_SALE" ? retailCustomerName.trim() : null,
     };
@@ -1351,6 +1356,21 @@ const EditInvoice: React.FC = () => {
                 style={inputStyle}
               />
             </div>
+            <div>
+              <label style={inputLabelStyle}>Bundle / Packing Charges (₹)</label>
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                value={bundleCharges || ""}
+                placeholder="0.00"
+                onChange={(e) => setBundleCharges(Math.max(0, Number(e.target.value) || 0))}
+                style={inputStyle}
+              />
+              <div style={{ fontSize: "0.7rem", color: "#64748b", marginTop: 4 }}>
+                Added to the grand total after GST
+              </div>
+            </div>
           </div>
         </div>
 
@@ -1885,7 +1905,7 @@ const EditInvoice: React.FC = () => {
                     <td style={tableCellStyle}>{fmt(totalCGST)}</td>
                     <td style={tableCellStyle}>{fmt(totalSGST)}</td>
                     <td style={tableCellStyle}>{fmt(totalIGST)}</td>
-                    <td style={tableCellStyle}>{fmt(grandTotal)}</td>
+                    <td style={tableCellStyle}>{fmt(itemsTotal)}</td>
                   </tr>
                 </tfoot>
               </table>
@@ -2045,6 +2065,23 @@ const EditInvoice: React.FC = () => {
                         <b>{fmt(totalGST)}</b>
                       </td>
                     </tr>
+                    {bundleCharges > 0 && (
+                      <tr>
+                        <td style={{ borderBottom: "1px solid #000", padding: "4px" }}>
+                          Bundle / Packing Charges
+                        </td>
+                        <td
+                          style={{
+                            borderBottom: "1px solid #000",
+                            padding: "4px",
+                            textAlign: "right",
+                            borderLeft: "1px solid #000",
+                          }}
+                        >
+                          {fmt(bundleCharges)}
+                        </td>
+                      </tr>
+                    )}
                     <tr style={{ background: "#f3f4f6", fontSize: "12px" }}>
                       <td style={{ padding: "6px" }}>
                         <b>Total After Tax</b>

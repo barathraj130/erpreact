@@ -149,6 +149,11 @@ const TransactionHistoryModal: React.FC<TransactionHistoryModalProps> = ({
   const [roundOffForm, setRoundOffForm] = useState<RoundOffForm>({ amount: "", date: new Date().toISOString().split("T")[0], notes: "" });
   const [roundOffLoading, setRoundOffLoading] = useState(false);
   const [roundOffMsg, setRoundOffMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  // Merged-ledger groups open on the combined view (every member company's
+  // entries, one running balance). "This company" switches back to the
+  // per-customer statement — the only view round-off is allowed from.
+  const [combinedView, setCombinedView] = useState(true);
+  const showCombined = isMergedGroup && combinedView;
 
   useEffect(() => {
     const onResize = () => setIsMobile(window.innerWidth <= 768);
@@ -170,6 +175,7 @@ const TransactionHistoryModal: React.FC<TransactionHistoryModalProps> = ({
           start_date: filters.start_date || undefined,
           end_date: filters.end_date || undefined,
           payment_method: filters.payment_method || undefined,
+          merged: showCombined,
         });
         setCustomerLedger(ledger);
       } else {
@@ -184,13 +190,13 @@ const TransactionHistoryModal: React.FC<TransactionHistoryModalProps> = ({
     }
   };
 
-  useEffect(() => { loadData(); }, [isOpen, entityId, entityType, filters.start_date, filters.end_date, filters.payment_method]);
+  useEffect(() => { loadData(); }, [isOpen, entityId, entityType, filters.start_date, filters.end_date, filters.payment_method, showCombined]);
   
   useEffect(() => {
     if (!isOpen || entityType !== "customer") return;
     const interval = window.setInterval(loadData, 15000);
     return () => window.clearInterval(interval);
-  }, [isOpen, entityType, entityId, filters.start_date, filters.end_date, filters.payment_method]);
+  }, [isOpen, entityType, entityId, filters.start_date, filters.end_date, filters.payment_method, showCombined]);
 
   const supplierTransactions = supplierLedger?.transactions || [];
   const customerRows = customerLedger?.transactions || [];
@@ -256,6 +262,7 @@ const TransactionHistoryModal: React.FC<TransactionHistoryModalProps> = ({
         <td>
           <div style="font-weight:600">${row.description || row.type || "—"}</div>
           ${row.invoice_number ? `<div style="font-size:11px;color:#64748b">${row.invoice_number}</div>` : ""}
+          ${showCombined && row.billed_to ? `<div style="font-size:11px;color:#4f46e5;font-weight:600">${row.billed_to}</div>` : ""}
         </td>
         <td>${row.reference_no || row.bank_transaction_id || "—"}</td>
         <td style="text-align:right;color:#dc2626">${row.debit ? fmt(row.debit) : "—"}</td>
@@ -268,7 +275,7 @@ const TransactionHistoryModal: React.FC<TransactionHistoryModalProps> = ({
       <!DOCTYPE html>
       <html>
       <head>
-        <title>Account Ledger — ${entityName}</title>
+        <title>Account Ledger — ${showCombined ? (customerLedger?.group_members || groupMembers || []).map((g: any) => g.name).join(' + ') : entityName}</title>
         <meta charset="utf-8"/>
         <style>
           * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -363,10 +370,11 @@ const TransactionHistoryModal: React.FC<TransactionHistoryModalProps> = ({
     printWindow.document.close();
   };
 
-  const handleDeleteEntry = async (entryId: number, entryType: string, description: string) => {
+  const handleDeleteEntry = async (entryId: number, entryType: string, description: string, ownerCustomerId?: number | null) => {
     if (!window.confirm(`Delete "${description}" entry? This cannot be undone.`)) return;
     try {
-      const res = await apiFetch(`/users/${entityId}/ledger-entry/${entryId}?type=${encodeURIComponent(entryType)}`, { method: 'DELETE' });
+      const ownerId = ownerCustomerId || entityId;
+      const res = await apiFetch(`/users/${ownerId}/ledger-entry/${entryId}?type=${encodeURIComponent(entryType)}`, { method: 'DELETE' });
       const json = await res.json();
       if (!res.ok) { alert(json.error || 'Failed to delete entry'); return; }
       await loadData();
@@ -531,7 +539,27 @@ const TransactionHistoryModal: React.FC<TransactionHistoryModalProps> = ({
                 <span style={{ fontSize: 14 }}>🔗</span>
                 <div>
                   <span>Merged ledger — combined balance <strong>{fmt(groupBalance || 0)}</strong> across: {(groupMembers || []).map((m) => m.name).join(", ")}.</span>{" "}
-                  <span style={{ color: "#64748b" }}>Everything below (and any round-off) is still this company's own balance only.</span>
+                  <span style={{ color: "#64748b" }}>
+                    {showCombined
+                      ? "Showing every company's entries below, tagged with the company billed. Switch to “This company” to round off."
+                      : "Showing this company's own entries and balance only."}
+                  </span>
+                  <div style={{ display: "inline-flex", gap: 6, marginTop: 8 }}>
+                    {[{ v: true, label: "Combined" }, { v: false, label: "This company" }].map((opt) => (
+                      <button
+                        key={opt.label}
+                        onClick={() => { setCombinedView(opt.v); setShowRoundOff(false); setRoundOffMsg(null); }}
+                        style={{
+                          padding: "4px 12px", borderRadius: 999, fontSize: 12, fontWeight: 700, cursor: "pointer",
+                          border: "1px solid #a5b4fc",
+                          background: combinedView === opt.v ? "#4f46e5" : "#fff",
+                          color: combinedView === opt.v ? "#fff" : "#4f46e5",
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
             )}
@@ -620,7 +648,7 @@ const TransactionHistoryModal: React.FC<TransactionHistoryModalProps> = ({
                           );
                         })()}
                         {(entityType === "customer" ? customerRows : supplierTransactions).map((row: any) => (
-                          <tr key={row.id}>
+                          <tr key={`${row.billed_to_id ?? ""}-${row.type}-${row.id}`}>
                             <td style={{ whiteSpace: 'nowrap' }}><FaCalendarAlt size={10} style={{marginRight: 6, color: '#cbd5e1'}} />{formatDate(row.date)}</td>
                             <td>
                               <div style={{ fontWeight: 700 }}>{row.description}</div>
@@ -631,6 +659,9 @@ const TransactionHistoryModal: React.FC<TransactionHistoryModalProps> = ({
                                 }}>{row.type === 'ROUND_OFF' ? 'ROUND OFF' : row.type}</span>
                                 {row.category === 'ROUND_OFF' ? 'Discount/Write-off' : row.category}
                                 {row.payment_method && <span style={{ marginLeft: 6 }}>via {row.payment_method}</span>}
+                                {showCombined && row.billed_to && (
+                                  <span style={{ marginLeft: 6, color: "#4f46e5", fontWeight: 700 }}>· {row.billed_to}</span>
+                                )}
                               </div>
                             </td>
                             <td>{row.invoice_number || row.reference_number || "—"}</td>
@@ -651,7 +682,7 @@ const TransactionHistoryModal: React.FC<TransactionHistoryModalProps> = ({
                             {entityType === 'customer' && (
                               <td style={{ textAlign: 'center', width: 32, padding: '4px 8px' }}>
                                 <button
-                                  onClick={() => handleDeleteEntry(row.id, row.type, row.description)}
+                                  onClick={() => handleDeleteEntry(row.id, row.type, row.description, row.billed_to_id)}
                                   title="Delete entry"
                                   style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#cbd5e1', padding: '4px', borderRadius: '4px', lineHeight: 1 }}
                                   onMouseEnter={e => (e.currentTarget.style.color = '#ef4444')}
@@ -707,7 +738,7 @@ const TransactionHistoryModal: React.FC<TransactionHistoryModalProps> = ({
           </div>
 
           {/* Round-Off Panel */}
-          {showRoundOff && entityType === "customer" && pendingAmount > 0 && (
+          {showRoundOff && !showCombined && entityType === "customer" && pendingAmount > 0 && (
             <div className="thm-roundoff-panel">
               <div className="thm-roundoff-title">
                 <span>⚖️</span> Round Off Pending Balance
@@ -805,7 +836,7 @@ const TransactionHistoryModal: React.FC<TransactionHistoryModalProps> = ({
               <div className="thm-footer-info">
                 {entityType === 'customer' ? customerRows.length : supplierTransactions.length} entries recorded
               </div>
-              {entityType === "customer" && pendingAmount > 0 && (
+              {entityType === "customer" && !showCombined && pendingAmount > 0 && (
                 <button
                   className="thm-btn-roundoff"
                   onClick={() => { setShowRoundOff(v => !v); setRoundOffMsg(null); }}

@@ -83,7 +83,8 @@ router.get("/:id/pdf", authMiddleware, async (req, res) => {
             else              { igst += gstAmt; }
         });
 
-        const grandTotal = subtotal + cgst + sgst + igst;
+        const bundleCharges = Math.max(0, Number(invoice.bundle_charges) || 0);
+        const grandTotal = subtotal + cgst + sgst + igst + bundleCharges;
 
         // 5. Merge settings: fmt overrides company
         const co = {
@@ -101,7 +102,7 @@ router.get("/:id/pdf", authMiddleware, async (req, res) => {
             bill_title:  fmt?.bill_title      || 'INVOICE',
         };
 
-        const html = generateInvoiceHTML(invoice, items, { subtotal, cgst, sgst, igst, grandTotal }, co, isSameState);
+        const html = generateInvoiceHTML(invoice, items, { subtotal, cgst, sgst, igst, bundleCharges, grandTotal }, co, isSameState);
 
         // 6. Generate PDF via Puppeteer
         const browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox'] });
@@ -427,6 +428,7 @@ function generateInvoiceHTML(invoice, items, totals, co, isSameState) {
       <div class="tax-row"><span>Add: SGST &nbsp;${gstRate}%</span><span>:&nbsp;<b>${fi(totals.sgst)}</b></span></div>
       <div class="tax-row"><span>Add: IGST</span><span>:&nbsp;<b>${totals.igst ? fi(totals.igst) : ''}</b></span></div>
       <div class="tax-row"><span>Tax Amount: <b>GST</b></span><span>:&nbsp;<b>${fi(totals.cgst+totals.sgst+totals.igst)}</b></span></div>
+      ${totals.bundleCharges > 0 ? `<div class="tax-row"><span>Add: Bundle / Packing Charges</span><span>:&nbsp;<b>${fi(totals.bundleCharges)}</b></span></div>` : ''}
       <div class="tax-row tax-total"><span>Total Amount After Tax</span><span>:&nbsp;${fi(totals.grandTotal)}</span></div>
       <div style="margin-top:6px;font-size:8.5px;"><b>GST Payable on Reverse Charge :</b>&nbsp;${invoice.reverse_charge||''}</div>
       <div style="margin-top:6px;font-size:8.5px;">Certified that the particulars given above are true &amp; correct.</div>

@@ -239,7 +239,7 @@ async function getCustomerDerivedRows(companyId, customerId, filters = {}) {
              (SELECT SUM(li.line_total) FROM invoice_line_items li WHERE li.invoice_id = i.id AND COALESCE(li.is_return, false) = false),
              i.total_amount
            )
-         END AS amount,
+         END + COALESCE(i.bundle_charges, 0) AS amount,
          CASE
            WHEN UPPER(COALESCE(i.invoice_type, '')) = 'SALES_RETURN' THEN 'Credit note #' || i.invoice_number
            ELSE 'Invoice #' || i.invoice_number

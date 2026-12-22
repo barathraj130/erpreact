@@ -117,14 +117,17 @@ function computeInvoiceRows(data) {
     });
 
     const totalGST  = totalCGST + totalSGST + totalIGST;
-    const grandTotal = totalTaxable + totalGST;
+    const itemsTotal = totalTaxable + totalGST;
+    // Flat bundle/packing charges — added after GST, no tax on them.
+    const bundleCharges = Math.max(0, Number(data.bundle_charges) || 0);
+    const grandTotal = itemsTotal + bundleCharges;
 
-    return { rows, isNonTax, isSameState, customerStateCode, totalTaxable, totalCGST, totalSGST, totalIGST, totalGST, grandTotal, totalQty };
+    return { rows, isNonTax, isSameState, customerStateCode, totalTaxable, totalCGST, totalSGST, totalIGST, totalGST, itemsTotal, bundleCharges, grandTotal, totalQty };
 }
 
 // ── HTML builder (mirrors frontend buildPrintHTML exactly) ────────────────────
 export function buildInvoiceHtml(data) {
-    const { rows, isNonTax, isSameState, customerStateCode, totalTaxable, totalCGST, totalSGST, totalIGST, totalGST, grandTotal, totalQty }
+    const { rows, isNonTax, isSameState, customerStateCode, totalTaxable, totalCGST, totalSGST, totalIGST, totalGST, itemsTotal, bundleCharges, grandTotal, totalQty }
         = computeInvoiceRows(data);
 
     const cgstRate = totalTaxable > 0 ? ((totalCGST / totalTaxable) * 100).toFixed(2) : '0.00';
@@ -186,7 +189,7 @@ export function buildInvoiceHtml(data) {
         <td style="border:1px solid #000;padding:3px 4px;text-align:right">${fmtInt(totalQty)}</td>
         <td style="border:1px solid #000;padding:3px 4px"></td>
         <td style="border:1px solid #000;padding:3px 4px;text-align:right">${fmtInt(totalTaxable)}</td>
-        <td style="border:1px solid #000;padding:3px 4px;text-align:right;font-weight:700">${fmtInt(grandTotal)}</td>
+        <td style="border:1px solid #000;padding:3px 4px;text-align:right;font-weight:700">${fmtInt(itemsTotal)}</td>
       </tr>`
         : `<tr style="font-weight:700;background:#f5f5f5;font-size:10px">
         <td colspan="4" style="border:1px solid #000;padding:3px 4px;text-align:center">Total</td>
@@ -201,7 +204,7 @@ export function buildInvoiceHtml(data) {
         <td style="border:1px solid #000;padding:3px 4px;text-align:right">${fmtInt(totalSGST)}</td>
         <td style="border:1px solid #000;padding:3px 4px;text-align:right">—</td>
         <td style="border:1px solid #000;padding:3px 4px;text-align:right">${fmtInt(totalIGST)}</td>
-        <td style="border:1px solid #000;padding:3px 4px;text-align:right;font-weight:700">${fmtInt(grandTotal)}</td>
+        <td style="border:1px solid #000;padding:3px 4px;text-align:right;font-weight:700">${fmtInt(itemsTotal)}</td>
       </tr>`;
 
     const theadHTML = isNonTax
@@ -355,6 +358,7 @@ export function buildInvoiceHtml(data) {
         <tr><td style="padding:2px 4px">Add: SGST</td><td style="padding:2px 4px;text-align:center">:</td><td style="padding:2px 4px;text-align:right"></td></tr>
         <tr><td style="padding:2px 4px">Add: IGST ${igstRate}%</td><td style="padding:2px 4px;text-align:center">:</td><td style="padding:2px 4px;text-align:right;font-weight:600">${fmtInt(totalIGST)}</td></tr>` : ''}
         ${!isNonTax ? `<tr style="border-top:1px solid #ccc"><td style="padding:2px 4px"><b>Tax Amount: GST</b></td><td style="padding:2px 4px;text-align:center">:</td><td style="padding:2px 4px;text-align:right;font-weight:700">${fmtInt(totalGST)}</td></tr>` : ''}
+        ${bundleCharges > 0 ? `<tr><td style="padding:2px 4px">Add: Bundle / Packing Charges</td><td style="padding:2px 4px;text-align:center">:</td><td style="padding:2px 4px;text-align:right;font-weight:600">${fmtInt(bundleCharges)}</td></tr>` : ''}
         <tr style="border-top:1.5px solid #000">
           <td style="padding:3px 4px;font-weight:700">Total Amount After Tax</td>
           <td style="padding:3px 4px;text-align:center;font-weight:700">:</td>
