@@ -68,6 +68,15 @@ const CATEGORIES = [
     count: 4,
   },
   {
+    id: 'cash-cycle',
+    title: 'Cash Conversion Cycle',
+    path: '/reports/cash-cycle',
+    color: '#0f766e',
+    icon: '🔄',
+    description: 'Days your cash is locked in stock and customer dues',
+    count: 1,
+  },
+  {
     id: 'discounts',
     title: 'Discount & Waiver Report',
     path: '/reports/discounts',

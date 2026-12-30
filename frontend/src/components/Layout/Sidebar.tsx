@@ -84,6 +84,7 @@ const getMenuItems = (mode: string, user: any, roundoffPendingCount: number = 0)
         { name: "Executive Dashboard", path: "/reports/executive" },
         { name: "Credit Assessment", path: "/reports/credit-assessment" },
         { name: "Product Movement", path: "/reports/product-movement" },
+        { name: "Cash Conversion Cycle", path: "/reports/cash-cycle" },
         { name: "Sales Reports", path: "/reports/sales" },
         { name: "Purchase Reports", path: "/reports/purchase" },
         { name: "Inventory Reports", path: "/reports/inventory" },

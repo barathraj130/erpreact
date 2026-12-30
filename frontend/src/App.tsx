@@ -153,6 +153,7 @@ import ExecutiveDashboard from "./pages/reports/ExecutiveDashboard";
 import CreditAssessmentReport from "./pages/reports/CreditAssessmentReport";
 import DiscountReport from "./pages/reports/DiscountReport";
 import ProductMovement from "./pages/reports/ProductMovement";
+import CashConversionCycle from "./pages/reports/CashConversionCycle";
 import ConsolidatedInventory from "./pages/ConsolidatedInventory";
 import StockTransfer from "./pages/StockTransfer";
 import StockRequestsInbox from "./pages/StockRequestsInbox";
@@ -525,6 +526,7 @@ const App: React.FC = () => {
             <Route path="/reports/executive" element={<ExecutiveDashboard />} />
             <Route path="/reports/credit-assessment" element={<CreditAssessmentReport />} />
             <Route path="/reports/product-movement" element={<ProductMovement />} />
+            <Route path="/reports/cash-cycle" element={<CashConversionCycle />} />
             <Route path="/reports/discounts" element={<DiscountReport />} />
             <Route path="/reports/classic" element={<ReportsDashboard />} />
             <Route path="/reports/:reportId" element={<ReportViewer />} />
