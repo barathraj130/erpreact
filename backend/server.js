@@ -294,7 +294,8 @@ runSchemaUpdates()
         app.listen(PORT, () => {
             console.log(`\n🔥 ERP Server running on port ${PORT}`);
             console.log(`📡 Environment: ${process.env.NODE_ENV || "development"}`);
-            console.log(`🗄️ Database: ${process.env.DATABASE_URL || "postgresql://localhost/erp"}`);
+            // Never log DATABASE_URL itself: it contains the password.
+            console.log(`🗄️ Database: ${process.env.DATABASE_URL ? "DATABASE_URL" : "PG_* settings"}`);
             console.log(`\n✨ Modules Loaded:`);
             console.log(`  ✓ Authentication & Security`);
             console.log(`  ✓ Finance (Bank, Loans, Accounting)`);
