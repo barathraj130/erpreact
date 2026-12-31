@@ -117,7 +117,7 @@ const tableCellRightStyle: React.CSSProperties = {
 const BILL_TYPES = [
   { value: "TAX_INVOICE", label: "Tax Invoice (TAX) — With GST" },
   { value: "NON_TAX_INVOICE", label: "Invoice (INV) — No GST" },
-  { value: "NOMINAL_TAX_INVOICE", label: "Nominal Tax Invoice" },
+  { value: "NOMINAL_TAX_INVOICE", label: "Nominal Tax Invoice — Only GST is owed" },
   { value: "NSB_INVOICE", label: "NSB Invoice — No GST" },
   { value: "RETAIL_SALE", label: "Retail Sale — No GST" },
 ];
@@ -156,6 +156,7 @@ interface InvoiceItem {
   qty: number;
   rate: number;
   product_id?: number | null; // read-only here — this form has no catalog picker; shown for staff reference only
+  gstRate?: number; // rate the line was billed at
 }
 
 const EditInvoice: React.FC = () => {
@@ -296,6 +297,7 @@ const EditInvoice: React.FC = () => {
                 qty: Number(i.quantity) || 0,
                 rate: Number(i.unit_price) || 0,
                 product_id: i.product_id || null,
+                gstRate: Number(i.tax_percent) || undefined,
               })));
             }
 
@@ -346,15 +348,19 @@ const EditInvoice: React.FC = () => {
     totalCGST = 0,
     totalSGST = 0,
     totalIGST = 0;
+  // Each line keeps the GST rate it was billed at. Lines without one (new lines,
+  // or a bill that had no GST before) use the bill's own rate, else 5%.
+  const billGstRate = items.find((it) => it.gstRate)?.gstRate || 5;
   const rows = items.map((it) => {
+    const rate = it.gstRate || billGstRate;
     const amount = it.qty * it.rate;
     const taxable = amount;
     const isSameState =
       (customer.stateCode || "33") === (company.stateCode || "33");
     // No GST for non-tax invoice types
-    const cgstRate = isNonTax ? 0 : (isSameState ? 2.5 : 0);
-    const sgstRate = isNonTax ? 0 : (isSameState ? 2.5 : 0);
-    const igstRate = isNonTax ? 0 : (isSameState ? 0 : 5);
+    const cgstRate = isNonTax ? 0 : (isSameState ? rate / 2 : 0);
+    const sgstRate = isNonTax ? 0 : (isSameState ? rate / 2 : 0);
+    const igstRate = isNonTax ? 0 : (isSameState ? 0 : rate);
     const cgst = taxable * (cgstRate / 100);
     const sgst = taxable * (sgstRate / 100);
     const igst = taxable * (igstRate / 100);
@@ -476,7 +482,7 @@ const EditInvoice: React.FC = () => {
         uom: item.uom || "Pcs",
         quantity: Number(item.qty) || 0,
         unit_price: Number(item.rate) || 0,
-        gst_rate: null, // Let backend use the 5% default (same as CreateInvoice)
+        gst_rate: item.gstRate || billGstRate, // keep the bill's rate; the server ignores it on no-GST types
       }));
 
     // Create payload
@@ -547,7 +553,8 @@ const EditInvoice: React.FC = () => {
         alert("Invoice updated successfully!");
         navigate("/invoices");
       } else {
-        alert("Failed to update invoice");
+        const data = await response.json().catch(() => ({}));
+        alert(`Failed to update invoice: ${data.error || `error ${response.status}`}`);
       }
     } catch (err: any) {
       console.error("Exception while saving:", err);
@@ -866,7 +873,9 @@ const EditInvoice: React.FC = () => {
                   fontWeight: 600,
                 }}
               >
-                {BILL_TYPES.map((bt) => (
+                {/* NSB_INVOICE is an old type nobody can create; offering it here got it
+                    mistaken for Nominal Tax Invoice, so show it only on bills that have it */}
+                {BILL_TYPES.filter((bt) => bt.value !== "NSB_INVOICE" || invoiceType === "NSB_INVOICE").map((bt) => (
                   <option key={bt.value} value={bt.value}>
                     {bt.label}
                   </option>

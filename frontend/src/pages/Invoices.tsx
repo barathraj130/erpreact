@@ -68,7 +68,7 @@ const Invoices: React.FC = () => {
   };
 
   const handleMarkNominal = async (inv: any) => {
-    if (!window.confirm(`Mark invoice ${inv.invoice_number} as nominal? It will be excluded from outstanding reports.`)) return;
+    if (!window.confirm(`Mark invoice ${inv.invoice_number} as nominal? The whole bill, including its GST, will be left out of the outstanding.\n\nTo keep only the GST in the outstanding, press Cancel, then use Edit and set Bill Type to Nominal Tax Invoice.`)) return;
     try {
       const res = await apiFetch(`/invoice/${inv.id}/mark-nominal`, { method: "POST" });
       const data = await res.json();

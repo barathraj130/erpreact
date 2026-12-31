@@ -332,7 +332,10 @@ router.get("/preview-number", authMiddleware, async (req, res) => {
 router.get("/", authMiddleware, checkAccess('Sales', 'view_invoices'), async (req, res) => {
     const companyId = req.user.active_company_id;
     const sql = `
-        SELECT i.id, i.invoice_number, i.invoice_type, i.invoice_date, i.status,
+        SELECT i.id, i.invoice_number, i.invoice_type, i.invoice_date,
+               CASE WHEN UPPER(COALESCE(i.invoice_type,'')) = 'NOMINAL_TAX_INVOICE'
+                         AND LOWER(COALESCE(i.status,'')) NOT IN ('gst_paid','gst_pending')
+                    THEN 'gst_pending' ELSE i.status END AS status,
                i.customer_id, i.notes, i.paid_amount, i.discount_amount,
                i.cgst_total, i.sgst_total, i.igst_total, i.tax_total,
                i.sub_total, i.vehicle_number, i.transportation_mode, i.date_of_supply,
@@ -1407,7 +1410,7 @@ router.get("/nsb/gst-pending", authMiddleware, async (req, res) => {
         const rows = await db.pgAll(`
             SELECT i.id, i.invoice_number, i.invoice_date, i.total_amount,
                    i.tax_total, i.cgst_total, i.sgst_total, i.igst_total,
-                   COALESCE(i.gst_liability_amount, i.tax_total, 0) AS gst_liability_amount,
+                   COALESCE(NULLIF(i.gst_liability_amount, 0), i.tax_total, 0) AS gst_liability_amount,
                    COALESCE(i.gst_paid, false) AS gst_paid,
                    i.gst_paid_date, i.gst_paid_mode, i.status,
                    COALESCE(u.nickname, u.username) AS customer_name
@@ -1470,7 +1473,7 @@ router.post("/nsb/:id/mark-gst-paid", authMiddleware, async (req, res) => {
             return res.status(400).json({ error: 'GST already marked as paid for this invoice' });
         }
 
-        const gstAmount = parseFloat(invoice.gst_liability_amount || invoice.tax_total || 0);
+        const gstAmount = parseFloat(invoice.gst_liability_amount) || parseFloat(invoice.tax_total) || 0;
         if (gstAmount <= 0) {
             await client.query('ROLLBACK');
             return res.status(400).json({ error: 'No GST liability found on this invoice' });
@@ -1996,7 +1999,8 @@ router.put("/:id", authMiddleware, restrictTeamRole(["sales_team"]), checkAccess
 
         // 0. Fetch Old Invoice for Balance Adjustment (only active, same company)
         const oldInv = await client.query(
-            `SELECT total_amount, customer_id, invoice_number, invoice_type, bundle_charges FROM invoices
+            `SELECT total_amount, customer_id, invoice_number, invoice_type, bundle_charges,
+                    bill_purpose, COALESCE(gst_paid, false) AS gst_paid FROM invoices
              WHERE id = $1 AND company_id = $2 AND COALESCE(is_deleted, false) = false`,
             [id, companyId]
         );
@@ -2099,6 +2103,17 @@ router.put("/:id", authMiddleware, restrictTeamRole(["sales_team"]), checkAccess
 
         const totalAmount = Math.round(totalTaxable + totalGST + bundleChargesAmt);
 
+        // Changing the bill type here must leave the bill exactly as if it had
+        // been created with that type: a nominal bill is flagged, carries its
+        // GST as the liability and waits as "gst_pending" (the Pay GST button
+        // depends on all three); any other bill carries none of them.
+        const finalInvoiceType = (editInvoiceType || oldInv.rows[0].invoice_type || '').toUpperCase();
+        const isNominalType = finalInvoiceType === 'NOMINAL_TAX_INVOICE';
+        const isNominalNow = isNominalType || oldInv.rows[0].bill_purpose === 'name_only';
+        const finalStatus = isNominalType
+            ? (oldInv.rows[0].gst_paid ? 'gst_paid' : 'gst_pending')
+            : (payment_status || 'PENDING');
+
         // 2. Update Header — persist ALL editable fields
         await client.query(
             `UPDATE invoices SET
@@ -2119,6 +2134,8 @@ router.put("/:id", authMiddleware, restrictTeamRole(["sales_team"]), checkAccess
                 discount_amount    = COALESCE($17, 0),
                 walk_in_name       = $18,
                 bundle_charges     = $19,
+                is_nominal         = $20,
+                gst_liability_amount = $21,
                 updated_at         = NOW()
              WHERE id = $15 AND company_id = $16`,
             [
@@ -2128,7 +2145,7 @@ router.put("/:id", authMiddleware, restrictTeamRole(["sales_team"]), checkAccess
                 totalAmount,
                 totalTaxable,          // sub_total = taxable amount (no GST), always correct
                 amount_paid || 0,
-                payment_status || 'PENDING',
+                finalStatus,
                 editInvoiceType || null,  // save the bill type if provided
                 newInvoiceDate || null,
                 transport_details?.vehicle || null,
@@ -2141,6 +2158,8 @@ router.put("/:id", authMiddleware, restrictTeamRole(["sales_team"]), checkAccess
                 editDiscountAmount != null ? Number(editDiscountAmount) : null,
                 editWalkInName || null,
                 bundleChargesAmt,
+                isNominalNow,
+                isNominalNow ? totalGST : 0,
             ]
         );
 
@@ -2180,7 +2199,8 @@ router.put("/:id", authMiddleware, restrictTeamRole(["sales_team"]), checkAccess
                     // Insert Payment Record
                     const paymentResult = await client.query(
                         `INSERT INTO invoice_payments (invoice_id, amount, payment_method, payment_date, reference_no, notes)
-                         VALUES ($1, $2, $3, $4, $5, $6)`,
+                         VALUES ($1, $2, $3, $4, $5, $6)
+                         RETURNING id`,
                         [id, pAmt, p.payment_method || 'CASH', pDate, p.reference_no || null, p.notes || null]
                     );
 
