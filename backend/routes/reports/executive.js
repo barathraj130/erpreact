@@ -23,12 +23,12 @@ router.get('/kpis', authMiddleware, async (req, res) => {
       propData, propAllTime,
     ] = await Promise.all([
       db.pgGet(`SELECT COALESCE(SUM(total_amount),0) AS total, COUNT(id) AS count FROM invoices WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND COALESCE(bill_purpose,'')!='name_only' AND invoice_date BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]),
-      db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount,grand_total,net_amount,0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND bill_date BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]).catch(() => ({ total: 0 })),
+      db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount, 0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND bill_date BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]).catch(() => ({ total: 0 })),
       db.pgGet(`SELECT COALESCE(SUM(total_amount - COALESCE(paid_amount,0)),0) AS total FROM invoices WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND COALESCE(bill_purpose,'')!='name_only'`, [companyId]),
       db.pgGet(`SELECT COUNT(*) AS count FROM users WHERE company_id=$1 AND role='customer'`, [companyId]),
       db.pgGet(`SELECT COUNT(*) AS count FROM products WHERE company_id=$1 AND COALESCE(is_deleted,false)=false`, [companyId]),
       db.pgGet(`SELECT COUNT(CASE WHEN UPPER(status) IN ('PRESENT','OD') THEN 1 END) AS present, COUNT(id) AS total FROM attendance_logs WHERE company_id=$1 AND date BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]),
-      db.pgGet(`SELECT COALESCE(SUM(sp.amount),0) AS total FROM salary_payments sp JOIN salaries s ON s.id=sp.salary_id WHERE s.company_id=$1 AND sp.date BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]).catch(() => ({ total: 0 })),
+      db.pgGet(`SELECT COALESCE(SUM(sp.amount),0) AS total FROM salary_payments sp JOIN salaries s ON s.id = sp.salary_id JOIN employees e ON e.id = s.employee_id WHERE e.company_id=$1 AND sp.date BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]).catch(() => ({ total: 0 })),
       db.pgGet(`SELECT COALESCE(SUM(total_amount),0) AS total FROM invoices WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND COALESCE(bill_purpose,'')!='name_only' AND invoice_date BETWEEN (($2::date) - INTERVAL '1 month') AND (($3::date) - INTERVAL '1 month')`, [companyId, startDate, endDate]),
       // Proprietor period data
       db.pgGet(`SELECT COALESCE(SUM(CASE WHEN transaction_type='CAPITAL_INTRO' THEN amount ELSE 0 END),0) AS capital_intro, COALESCE(SUM(CASE WHEN transaction_type='DRAWINGS' THEN amount ELSE 0 END),0) AS drawings, COALESCE(SUM(CASE WHEN transaction_type='PERSONAL_RECEIPT' THEN amount ELSE 0 END),0) AS personal_receipts FROM proprietor_transactions WHERE company_id=$1 AND transaction_date BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]).catch(() => ({ capital_intro: 0, drawings: 0, personal_receipts: 0 })),
@@ -183,7 +183,7 @@ router.get('/insights', authMiddleware, async (req, res) => {
     ] = await Promise.all([
       db.pgGet(`SELECT COALESCE(SUM(total_amount - COALESCE(paid_amount,0)),0) AS total, COUNT(*) AS count FROM invoices WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND invoice_date < CURRENT_DATE - INTERVAL '30 days' AND total_amount - COALESCE(paid_amount,0) > 0`, [companyId]),
       db.pgGet(`SELECT COUNT(*) AS count FROM products WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND current_stock <= COALESCE(min_stock_level,5)`, [companyId]),
-      db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount,grand_total,net_amount,0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND bill_date < CURRENT_DATE - INTERVAL '30 days'`, [companyId]).catch(() => ({ total: 0 })),
+      db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount, 0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND bill_date < CURRENT_DATE - INTERVAL '30 days'`, [companyId]).catch(() => ({ total: 0 })),
       db.pgGet(`SELECT COUNT(*) AS count FROM attendance_logs WHERE company_id=$1 AND status='ABSENT' AND date >= CURRENT_DATE - INTERVAL '7 days'`, [companyId]),
     ]);
 
@@ -277,8 +277,8 @@ router.get('/risk-indicators', authMiddleware, async (req, res) => {
       ]),
       db.pgGet(`SELECT COUNT(*) AS count, (SELECT COUNT(*) FROM products WHERE company_id=$1 AND COALESCE(is_deleted,false)=false) AS total FROM products WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND current_stock = 0`, [companyId]),
       Promise.all([
-        db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount,grand_total,net_amount,0)),0) AS overdue FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND bill_date < CURRENT_DATE - INTERVAL '60 days'`, [companyId]).catch(() => ({ overdue: 0 })),
-        db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount,grand_total,net_amount,0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false`, [companyId]).catch(() => ({ total: 0 })),
+        db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount, 0)),0) AS overdue FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND bill_date < CURRENT_DATE - INTERVAL '60 days'`, [companyId]).catch(() => ({ overdue: 0 })),
+        db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount, 0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false`, [companyId]).catch(() => ({ total: 0 })),
       ]),
       db.pgGet(`SELECT COUNT(CASE WHEN UPPER(status)='ABSENT' THEN 1 END) AS absent, COUNT(id) AS total FROM attendance_logs WHERE company_id=$1 AND date >= CURRENT_DATE - INTERVAL '30 days'`, [companyId]),
     ]);

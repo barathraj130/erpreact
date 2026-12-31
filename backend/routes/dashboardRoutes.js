@@ -420,7 +420,7 @@ router.get('/expense-breakdown', authMiddleware, requireInternalStaff, async (re
             // Purchase bills (procurement expenses)
             db.pgGet(`
                 SELECT 'Purchases / Procurement' as category,
-                       COALESCE(SUM(COALESCE(total_amount, grand_total, net_amount, 0)), 0) as amount
+                       COALESCE(SUM(COALESCE(total_amount, 0)), 0) as amount
                 FROM purchase_bills
                 WHERE company_id = $1 AND COALESCE(is_deleted,false) = false
             `, [companyId]).catch(() => null),
@@ -438,8 +438,8 @@ router.get('/expense-breakdown', authMiddleware, requireInternalStaff, async (re
                 SELECT 'Staff Salaries' as category,
                        COALESCE(SUM(sp.amount), 0) as amount
                 FROM salary_payments sp
-                JOIN salaries s ON s.id = sp.salary_id
-                WHERE s.company_id = $1
+                JOIN salaries s ON s.id = sp.salary_id JOIN employees e ON e.id = s.employee_id
+                WHERE e.company_id = $1
             `, [companyId]).catch(() => null),
         ]);
 
@@ -603,7 +603,7 @@ router.get('/branch-overview', authMiddleware, requireInternalStaff, async (req,
         const branches = await db.pgAll(`
             SELECT b.id, b.branch_name, b.branch_code,
                    (SELECT COUNT(*) FROM products p WHERE p.company_id = $1) as total_products,
-                   (SELECT COUNT(*) FROM products p WHERE p.company_id = $1 AND p.stock_quantity < 10) as low_stock_count
+                   (SELECT COUNT(*) FROM products p WHERE p.company_id = $1 AND COALESCE(p.current_stock, 0) < 10) as low_stock_count
             FROM branches b
             WHERE b.company_id = $1
         `, [companyId]);

@@ -113,7 +113,7 @@ router.get('/salary-cost', authMiddleware, async (req, res) => {
         FROM employees e
         JOIN salaries s ON s.employee_id = e.id
         JOIN salary_payments sp ON sp.salary_id = s.id
-        WHERE s.company_id = $1
+        WHERE e.company_id = $1
           AND sp.date BETWEEN $2::date AND $3::date
         GROUP BY e.id, e.name, e.designation
         ORDER BY salary_paid DESC

@@ -252,6 +252,36 @@ router.post("/merge-duplicate", authMiddleware, async (req, res) => {
         }
         await client.query(`DELETE FROM branch_inventory WHERE product_id = $1`, [fromId]);
 
+        // 1b. inventory allows one row per (product, branch, stock type, lot).
+        // Where the target already has the matching row, add to it and drop the
+        // duplicate's row; re-pointing it below would violate that rule.
+        const qtyCol = await client.query(`
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'inventory' AND column_name = 'quantity'
+        `);
+        const foldQty = qtyCol.rowCount > 0
+            ? ', quantity = COALESCE(t.quantity, 0) + COALESCE(f.quantity, 0)' : '';
+        await client.query(`
+            WITH pairs AS (
+                SELECT f.id AS from_row, MIN(t.id) AS into_row
+                FROM inventory f
+                JOIN inventory t ON t.product_id = $2
+                    AND COALESCE(t.branch_id, 0) = COALESCE(f.branch_id, 0)
+                    AND t.stock_type IS NOT DISTINCT FROM f.stock_type
+                    AND COALESCE(t.lot_id, 0) = COALESCE(f.lot_id, 0)
+                WHERE f.product_id = $1
+                GROUP BY f.id
+            ), folded AS (
+                UPDATE inventory t SET
+                    current_stock = COALESCE(t.current_stock, 0) + COALESCE(f.current_stock, 0),
+                    total_cost    = COALESCE(t.total_cost, 0) + COALESCE(f.total_cost, 0)${foldQty},
+                    last_updated  = NOW()
+                FROM pairs JOIN inventory f ON f.id = pairs.from_row
+                WHERE t.id = pairs.into_row
+            )
+            DELETE FROM inventory WHERE id IN (SELECT from_row FROM pairs)
+        `, [fromId, intoId]);
+
         // 2. Re-point every other table that references product_id, so past
         // purchase bills, invoice lines and movement history correctly show
         // under the canonical product from here on. branch_inventory and
@@ -263,10 +293,13 @@ router.post("/merge-duplicate", authMiddleware, async (req, res) => {
         `);
         const repointed = [];
         for (const { table_name } of tableRows.rows) {
+            // SAVEPOINT: without it, one failed table aborts the whole merge.
+            await client.query('SAVEPOINT sp_repoint');
             try {
                 const r = await client.query(`UPDATE ${table_name} SET product_id = $1 WHERE product_id = $2`, [intoId, fromId]);
                 if (r.rowCount > 0) repointed.push(`${table_name} (${r.rowCount})`);
             } catch (e) {
+                await client.query('ROLLBACK TO SAVEPOINT sp_repoint');
                 console.warn(`[merge-duplicate] skipped ${table_name}: ${e.message}`);
             }
         }

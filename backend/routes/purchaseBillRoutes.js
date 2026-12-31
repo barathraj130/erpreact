@@ -68,6 +68,30 @@ async function generatePurchaseNumber(client) {
     }
 }
 
+// Adds a surplus line to its inventory row, creating the row if needed. A plain
+// INSERT would hit inventory_unique_idx when the same product, branch, type and
+// lot is bought twice. UPDATE-then-INSERT also works where that index is absent.
+async function addSurplusInventory(client, { companyId, productId, branchId, lotId, stockType, qty, totalCost }) {
+    const updated = await client.query(`
+        UPDATE inventory SET
+            quantity     = COALESCE(quantity, 0) + $5,
+            total_cost   = COALESCE(total_cost, 0) + $6,
+            avg_cost     = (COALESCE(total_cost, 0) + $6) / NULLIF(COALESCE(quantity, 0) + $5, 0),
+            last_updated = NOW()
+        WHERE id = (
+            SELECT id FROM inventory
+            WHERE product_id = $1 AND branch_id IS NOT DISTINCT FROM $2::int
+              AND lot_id = $3 AND stock_type = $4
+            ORDER BY id LIMIT 1
+        )
+    `, [productId, branchId, lotId, stockType, qty, totalCost]);
+    if (updated.rowCount > 0) return;
+    await client.query(`
+        INSERT INTO inventory (company_id, product_id, branch_id, lot_id, stock_type, quantity, avg_cost, total_cost, last_updated)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
+    `, [companyId, productId, branchId, lotId, stockType, qty, qty > 0 ? totalCost / qty : 0, totalCost]);
+}
+
 const sanitizeInt = (val) => {
     const p = parseInt(val);
     return isNaN(p) ? null : p;
@@ -1087,18 +1111,18 @@ router.post("/", upload.single("bill_file"), authMiddleware, restrictTeamRole(["
 
                     if (freshQty > 0) {
                         const freshTotal = freshCost + (lineTransport * freshQty / Math.max(linePcs, 1));
-                        await client.query(`
-                            INSERT INTO inventory (company_id, product_id, branch_id, lot_id, stock_type, quantity, avg_cost, total_cost, last_updated)
-                            VALUES ($1, $2, $3, $4, 'fresh', $5, $6, $7, NOW())
-                        `, [companyId, lineProductId, safeBranchId, lotId, freshQty, freshQty > 0 ? freshTotal / freshQty : 0, freshTotal]);
+                        await addSurplusInventory(client, {
+                            companyId, productId: lineProductId, branchId: safeBranchId, lotId,
+                            stockType: 'fresh', qty: freshQty, totalCost: freshTotal,
+                        });
                     }
 
                     if (mistakeQty > 0) {
                         const mistakeTotal = mistakeCost + (lineTransport * mistakeQty / Math.max(linePcs, 1));
-                        await client.query(`
-                            INSERT INTO inventory (company_id, product_id, branch_id, lot_id, stock_type, quantity, avg_cost, total_cost, last_updated)
-                            VALUES ($1, $2, $3, $4, 'mistake', $5, $6, $7, NOW())
-                        `, [companyId, lineProductId, safeBranchId, lotId, mistakeQty, mistakeQty > 0 ? mistakeTotal / mistakeQty : 0, mistakeTotal]);
+                        await addSurplusInventory(client, {
+                            companyId, productId: lineProductId, branchId: safeBranchId, lotId,
+                            stockType: 'mistake', qty: mistakeQty, totalCost: mistakeTotal,
+                        });
                     }
 
                     // Credit the REAL stock cache — branch_inventory/products.current_stock
