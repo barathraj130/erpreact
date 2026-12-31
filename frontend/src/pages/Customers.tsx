@@ -134,7 +134,17 @@ const Customers: React.FC = () => {
 
     const headers = ["S.No", "Name", "Display Name", "Phone", "Net Balance (₹)"];
 
-    const rows = displayedCustomers.map((c, i) => {
+    // Only customers with a balance, whether they owe us (+) or hold an advance (−).
+    // Checked on the rounded figure so a stray paisa fraction never prints as 0.00.
+    const withBalance = displayedCustomers.filter(
+      (c) => Math.round((Number(c.remaining_balance) || 0) * 100) !== 0,
+    );
+    if (withBalance.length === 0) {
+      alert("No customers with a balance to export.");
+      return;
+    }
+
+    const rows = withBalance.map((c, i) => {
       const bal = Number(c.remaining_balance) || 0;
       return [
         i + 1,
