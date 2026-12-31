@@ -1,5 +1,6 @@
 // backend/database/schemaUpdates.js
 import * as db from "./pg.js";
+import { ensureReportSchema } from './reportSchema.js';
 import { seedPermissionModules, seedPermissionTemplates } from "../config/permissionModulesSeed.js";
 
 export const runSchemaUpdates = async () => {
@@ -189,6 +190,9 @@ export const runSchemaUpdates = async () => {
         END $$;
     `).catch(e => console.warn("[schemaUpdates]", e.message));
     // ─────────────────────────────────────────────────────────────────────────
+
+    // Must stay outside the try below: that block stops at its first error.
+    await ensureReportSchema();
 
     try {
         // 1. Update products table
