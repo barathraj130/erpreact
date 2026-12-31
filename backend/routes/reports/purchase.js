@@ -117,7 +117,7 @@ router.get('/monthly-trend', authMiddleware, async (req, res) => {
     SELECT
       TO_CHAR(DATE_TRUNC('month', pb.bill_date), 'Mon YYYY') AS period,
       DATE_TRUNC('month', pb.bill_date) AS period_sort,
-      COALESCE(SUM(COALESCE(pb.total_amount, pb.grand_total, pb.net_amount, 0)), 0) AS amount,
+      COALESCE(SUM(COALESCE(pb.total_amount, 0)), 0) AS amount,
       COUNT(pb.id) AS bill_count
     FROM purchase_bills pb
     WHERE pb.company_id = $1

@@ -61,7 +61,7 @@ export async function getGrowthMetrics(companyId, period) {
         db.pgAll(`
             SELECT
                 DATE_TRUNC('${unit}', bill_date) AS period_sort_key,
-                COALESCE(SUM(COALESCE(total_amount, grand_total, net_amount, 0)), 0) AS value
+                COALESCE(SUM(COALESCE(total_amount, 0)), 0) AS value
             FROM purchase_bills
             WHERE company_id = $1
               AND COALESCE(is_deleted, false) = false
@@ -105,7 +105,7 @@ export async function getGrowthMetrics(companyId, period) {
         `, [companyId]),
 
         db.pgGet(`
-            SELECT COALESCE(SUM(COALESCE(total_amount, grand_total, net_amount, 0)), 0) AS total
+            SELECT COALESCE(SUM(COALESCE(total_amount, 0)), 0) AS total
             FROM purchase_bills
             WHERE company_id = $1
               AND COALESCE(is_deleted, false) = false
@@ -121,7 +121,7 @@ export async function getGrowthMetrics(companyId, period) {
         `, [companyId]),
 
         db.pgGet(`
-            SELECT COALESCE(SUM(COALESCE(total_amount, grand_total, net_amount, 0)), 0) AS total
+            SELECT COALESCE(SUM(COALESCE(total_amount, 0)), 0) AS total
             FROM purchase_bills
             WHERE company_id = $1 AND COALESCE(is_deleted, false) = false
         `, [companyId]).catch(() => ({ total: 0 })),
@@ -174,7 +174,7 @@ export async function getGrowthMetrics(companyId, period) {
     ] = await Promise.all([
         db.pgGet(`SELECT COALESCE(SUM(${invoiceOwed('invoices', { gstEntriesCounted: false })} - COALESCE(paid_amount,0)),0) AS total, COUNT(*) AS count FROM invoices WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND invoice_date < CURRENT_DATE - INTERVAL '60 days' AND ${invoiceOwed('invoices', { gstEntriesCounted: false })} - COALESCE(paid_amount,0) > 0`, [companyId]),
         db.pgGet(`SELECT COUNT(*) AS count, (SELECT COUNT(*) FROM products WHERE company_id=$1 AND COALESCE(is_deleted,false)=false) AS total FROM products WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND current_stock = 0`, [companyId]).catch(() => ({ count: 0, total: 0 })),
-        db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount,grand_total,net_amount,0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND bill_date < CURRENT_DATE - INTERVAL '60 days'`, [companyId]).catch(() => ({ total: 0 })),
+        db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount, 0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND bill_date < CURRENT_DATE - INTERVAL '60 days'`, [companyId]).catch(() => ({ total: 0 })),
         db.pgGet(`SELECT COUNT(CASE WHEN UPPER(status)='ABSENT' THEN 1 END) AS absent, COUNT(id) AS total FROM attendance_logs WHERE company_id=$1 AND date >= CURRENT_DATE - INTERVAL '30 days'`, [companyId]).catch(() => ({ absent: 0, total: 0 })),
     ]);
 

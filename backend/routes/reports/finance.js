@@ -51,8 +51,8 @@ router.get('/budget-vs-actual', authMiddleware, async (req, res) => {
       ),
       Promise.all([
         db.pgGet(`SELECT COALESCE(SUM(total_amount),0) AS total FROM invoices WHERE company_id=$1 AND EXTRACT(YEAR FROM invoice_date)=$2 AND EXTRACT(MONTH FROM invoice_date)=$3 AND COALESCE(is_deleted,false)=false AND COALESCE(bill_purpose,'')!='name_only'`, [companyId, targetYear, targetMonth]),
-        db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount,grand_total,net_amount,0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND EXTRACT(YEAR FROM bill_date)=$2 AND EXTRACT(MONTH FROM bill_date)=$3 AND COALESCE(is_deleted,false)=false`, [companyId, targetYear, targetMonth]).catch(() => ({ total: 0 })),
-        db.pgGet(`SELECT COALESCE(SUM(sp.amount),0) AS total FROM salary_payments sp JOIN salaries s ON s.id=sp.salary_id WHERE s.company_id=$1 AND EXTRACT(YEAR FROM sp.date)=$2 AND EXTRACT(MONTH FROM sp.date)=$3`, [companyId, targetYear, targetMonth]).catch(() => ({ total: 0 })),
+        db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount, 0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND EXTRACT(YEAR FROM bill_date)=$2 AND EXTRACT(MONTH FROM bill_date)=$3 AND COALESCE(is_deleted,false)=false`, [companyId, targetYear, targetMonth]).catch(() => ({ total: 0 })),
+        db.pgGet(`SELECT COALESCE(SUM(sp.amount),0) AS total FROM salary_payments sp JOIN salaries s ON s.id = sp.salary_id JOIN employees e ON e.id = s.employee_id WHERE e.company_id=$1 AND EXTRACT(YEAR FROM sp.date)=$2 AND EXTRACT(MONTH FROM sp.date)=$3`, [companyId, targetYear, targetMonth]).catch(() => ({ total: 0 })),
       ]),
     ]);
     const [salesActual, purchaseActual, salaryActual] = actual;
@@ -130,7 +130,7 @@ router.get('/profit-loss', authMiddleware, async (req, res) => {
     ] = await Promise.all([
       db.pgGet(`SELECT COALESCE(SUM(total_amount),0) AS total FROM invoices WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND COALESCE(bill_purpose,'')!='name_only' AND invoice_date BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]),
       db.pgGet(`SELECT COALESCE(SUM(amount),0) AS total FROM proprietor_transactions WHERE company_id=$1 AND transaction_type='PERSONAL_RECEIPT' AND transaction_date BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]).catch(() => ({ total: 0 })),
-      db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount,grand_total,net_amount,0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND bill_date BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]).catch(() => ({ total: 0 })),
+      db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount, 0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND bill_date BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]).catch(() => ({ total: 0 })),
       db.pgGet(propPersonal(`'PURCHASE_BILL','PURCHASE'`), [companyId, startDate, endDate]).catch(() => ({ total: 0 })),
       // Salary — cash/bank
       db.pgGet(`SELECT ${cashBankSum(`'daily_wage','salary_payment','salary_advance','advance_payment','weekly_salary'`)} AS total`, [companyId, startDate, endDate]).catch(() => ({ total: 0 })),
@@ -623,8 +623,8 @@ router.get('/fund-flow', authMiddleware, async (req, res) => {
   try {
     const [salesInflow, purchaseOutflow, salaryOutflow, loanInflow, loanOutflow] = await Promise.all([
       db.pgGet(`SELECT COALESCE(SUM(total_amount),0) AS total FROM invoices WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND COALESCE(bill_purpose,'')!='name_only' AND invoice_date BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]),
-      db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount,grand_total,net_amount,0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND bill_date BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]).catch(() => ({ total: 0 })),
-      db.pgGet(`SELECT COALESCE(SUM(sp.amount),0) AS total FROM salary_payments sp JOIN salaries s ON s.id=sp.salary_id WHERE s.company_id=$1 AND COALESCE(sp.date, sp.created_at::date) BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]).catch(() => ({ total: 0 })),
+      db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount, 0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND bill_date BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]).catch(() => ({ total: 0 })),
+      db.pgGet(`SELECT COALESCE(SUM(sp.amount),0) AS total FROM salary_payments sp JOIN salaries s ON s.id = sp.salary_id JOIN employees e ON e.id = s.employee_id WHERE e.company_id=$1 AND COALESCE(sp.date, sp.created_at::date) BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]).catch(() => ({ total: 0 })),
       db.pgGet(`SELECT COALESCE(SUM(principal_amount),0) AS total FROM loans WHERE company_id=$1 AND UPPER(COALESCE(loan_direction,'TAKEN'))='TAKEN' AND created_at::date BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]).catch(() => ({ total: 0 })),
       db.pgGet(`SELECT COALESCE(SUM(lp.total_amount),0) AS total FROM loan_payments lp JOIN loans l ON l.id=lp.loan_id WHERE l.company_id=$1 AND lp.payment_date BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]).catch(() => ({ total: 0 })),
     ]);
@@ -663,8 +663,8 @@ router.get('/profitability', authMiddleware, async (req, res) => {
   try {
     const [sales, purchases, salaries, expenses] = await Promise.all([
       db.pgGet(`SELECT COALESCE(SUM(total_amount),0) AS total FROM invoices WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND COALESCE(bill_purpose,'')!='name_only' AND invoice_date BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]),
-      db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount,grand_total,net_amount,0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND bill_date BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]).catch(() => ({ total: 0 })),
-      db.pgGet(`SELECT COALESCE(SUM(sp.amount),0) AS total FROM salary_payments sp JOIN salaries s ON s.id=sp.salary_id WHERE s.company_id=$1 AND COALESCE(sp.date, sp.created_at::date) BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]).catch(() => ({ total: 0 })),
+      db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount, 0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND bill_date BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]).catch(() => ({ total: 0 })),
+      db.pgGet(`SELECT COALESCE(SUM(sp.amount),0) AS total FROM salary_payments sp JOIN salaries s ON s.id = sp.salary_id JOIN employees e ON e.id = s.employee_id WHERE e.company_id=$1 AND COALESCE(sp.date, sp.created_at::date) BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]).catch(() => ({ total: 0 })),
       db.pgGet(`SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE company_id=$1 AND expense_date BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]).catch(() => ({ total: 0 })),
     ]);
     const revenue = parseFloat(sales?.total || 0);
@@ -696,9 +696,9 @@ router.get('/ratios', authMiddleware, async (req, res) => {
   try {
     const [sales, purchases, receivables, payables, inventory] = await Promise.all([
       db.pgGet(`SELECT COALESCE(SUM(total_amount),0) AS total FROM invoices WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND COALESCE(bill_purpose,'')!='name_only' AND invoice_date BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]),
-      db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount,grand_total,net_amount,0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND bill_date BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]).catch(() => ({ total: 0 })),
+      db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount, 0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND bill_date BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]).catch(() => ({ total: 0 })),
       db.pgGet(`SELECT COALESCE(SUM(${invoiceOwed('invoices', { gstEntriesCounted: false })} - COALESCE(paid_amount,0)),0) AS total FROM invoices WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND COALESCE(bill_purpose,'')!='name_only'`, [companyId]),
-      db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount,grand_total,net_amount,0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false`, [companyId]).catch(() => ({ total: 0 })),
+      db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount, 0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false`, [companyId]).catch(() => ({ total: 0 })),
       // Falls back to selling_price when cost_price is unset, same as the
       // Balance Sheet's and Money Overview's inventory valuation — without
       // this, products still awaiting Segregation (no cost_price yet) made
@@ -737,9 +737,9 @@ router.get('/cash-forecast', authMiddleware, async (req, res) => {
   try {
     const [avgDailySales, avgDailyPurchases, receivables, payables] = await Promise.all([
       db.pgGet(`SELECT COALESCE(SUM(total_amount),0)/30 AS daily_avg FROM invoices WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND invoice_date >= CURRENT_DATE - INTERVAL '30 days'`, [companyId]),
-      db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount,grand_total,net_amount,0)),0)/30 AS daily_avg FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND bill_date >= CURRENT_DATE - INTERVAL '30 days'`, [companyId]).catch(() => ({ daily_avg: 0 })),
+      db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount, 0)),0)/30 AS daily_avg FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND bill_date >= CURRENT_DATE - INTERVAL '30 days'`, [companyId]).catch(() => ({ daily_avg: 0 })),
       db.pgGet(`SELECT COALESCE(SUM(${invoiceOwed('invoices', { gstEntriesCounted: false })} - COALESCE(paid_amount,0)),0) AS total FROM invoices WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND COALESCE(bill_purpose,'')!='name_only'`, [companyId]),
-      db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount,grand_total,net_amount,0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false`, [companyId]).catch(() => ({ total: 0 })),
+      db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount, 0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false`, [companyId]).catch(() => ({ total: 0 })),
     ]);
     const dailyInflow = parseFloat(avgDailySales?.daily_avg || 0);
     const dailyOutflow = parseFloat(avgDailyPurchases?.daily_avg || 0);
@@ -772,8 +772,8 @@ router.get('/breakeven', authMiddleware, async (req, res) => {
   try {
     const [sales, purchases, salaries] = await Promise.all([
       db.pgGet(`SELECT COALESCE(SUM(total_amount),0) AS total FROM invoices WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND COALESCE(bill_purpose,'')!='name_only' AND invoice_date >= DATE_TRUNC('month', CURRENT_DATE)`, [companyId]),
-      db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount,grand_total,net_amount,0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND bill_date >= DATE_TRUNC('month', CURRENT_DATE)`, [companyId]).catch(() => ({ total: 0 })),
-      db.pgGet(`SELECT COALESCE(SUM(sp.amount),0) AS total FROM salary_payments sp JOIN salaries s ON s.id=sp.salary_id WHERE s.company_id=$1 AND sp.date >= DATE_TRUNC('month', CURRENT_DATE)`, [companyId]).catch(() => ({ total: 0 })),
+      db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount, 0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND bill_date >= DATE_TRUNC('month', CURRENT_DATE)`, [companyId]).catch(() => ({ total: 0 })),
+      db.pgGet(`SELECT COALESCE(SUM(sp.amount),0) AS total FROM salary_payments sp JOIN salaries s ON s.id = sp.salary_id JOIN employees e ON e.id = s.employee_id WHERE e.company_id=$1 AND sp.date >= DATE_TRUNC('month', CURRENT_DATE)`, [companyId]).catch(() => ({ total: 0 })),
     ]);
     const revenue = parseFloat(sales?.total || 0);
     const variableCosts = parseFloat(purchases?.total || 0);

@@ -330,7 +330,7 @@ router.get('/finance/balance-sheet', authMiddleware, async (req, res) => {
             // Loan repayments paid out
             db.pgGet(`SELECT COALESCE(SUM(lp.total_amount),0) AS total FROM loan_payments lp JOIN loans l ON l.id=lp.loan_id WHERE l.company_id=$1`, [companyId]).catch(()=>({total:0})),
             // Monthly salary paid
-            db.pgGet(`SELECT COALESCE(SUM(sp.amount),0) AS total FROM salary_payments sp JOIN salaries s ON s.id=sp.salary_id WHERE s.company_id=$1`, [companyId]).catch(()=>({total:0})),
+            db.pgGet(`SELECT COALESCE(SUM(sp.amount),0) AS total FROM salary_payments sp JOIN salaries s ON s.id = sp.salary_id JOIN employees e ON e.id = s.employee_id WHERE e.company_id=$1`, [companyId]).catch(()=>({total:0})),
             // Direct receipts (RECEIPT/CUSTOMER_PAYMENT in transactions)
             db.pgGet(`SELECT COALESCE(SUM(amount),0) AS total FROM transactions WHERE company_id=$1 AND type IN ('CUSTOMER_PAYMENT','RECEIPT')`, [companyId]).catch(()=>({total:0})),
             // Proprietor net (receipts - payouts)
@@ -364,11 +364,8 @@ router.get('/finance/balance-sheet', authMiddleware, async (req, res) => {
             loansPayable,
             salaryPayable,
         ] = await Promise.all([
-            // Accounts Payable = purchase bills minus what's been paid via purchase_bill_payments
-            db.pgGet(`SELECT COALESCE(
-                        SUM(COALESCE(pb.total_amount, pb.grand_total, pb.net_amount, 0))
-                        - COALESCE((SELECT SUM(p.amount) FROM purchase_bill_payments p WHERE p.company_id=$1),0)
-                      ,0) AS total
+            // Accounts Payable = purchase bills minus what's been paid on them (paid_amount)
+            db.pgGet(`SELECT COALESCE(SUM(COALESCE(pb.total_amount, 0) - COALESCE(pb.paid_amount, 0)), 0) AS total
                       FROM purchase_bills pb
                       WHERE pb.company_id=$1 AND COALESCE(pb.is_deleted,false)=false`, [companyId]).catch(()=>({total:0})),
             // Loans payable: principal_outstanding (auto-updated on each repayment)
@@ -391,10 +388,11 @@ router.get('/finance/balance-sheet', authMiddleware, async (req, res) => {
             `, [companyId]).catch(()=>({total:0})),
             // Salary payable = monthly salaries of active employees not yet paid this month
             db.pgGet(`
-                SELECT COALESCE(SUM(s.gross_salary - COALESCE(s.deductions,0)),0) AS total
+                SELECT COALESCE(SUM(s.final_salary),0) AS total
                 FROM salaries s
-                WHERE s.company_id = $1
-                  AND s.salary_type = 'monthly'
+                JOIN employees e ON e.id = s.employee_id
+                WHERE e.company_id = $1
+                  AND LOWER(COALESCE(e.salary_type, 'monthly')) = 'monthly'
                   AND NOT EXISTS (
                     SELECT 1 FROM salary_payments sp
                     WHERE sp.salary_id = s.id
@@ -1164,7 +1162,7 @@ router.get('/executive/health', authMiddleware, async (req, res) => {
         const [sales, purchases, receivables, loans, collected, proprietorReceipts] = await Promise.all([
             db.pgGet(`SELECT COALESCE(SUM(total_amount),0) AS total FROM invoices WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND COALESCE(bill_purpose,'')!='name_only' ${dateFilter}`, params),
             // Try purchase_bills, fallback to purchase_bill with different column names
-            db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount,grand_total,net_amount)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false`, [companyId]).catch(()=>({total:0})),
+            db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount, 0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false`, [companyId]).catch(()=>({total:0})),
             // Receivables = invoices billed - directly paid via invoice_payments
             db.pgGet(`SELECT COALESCE(SUM(${invoiceOwed('i', { gstEntriesCounted: false })}),0) AS total FROM invoices i WHERE i.company_id=$1 AND COALESCE(i.is_deleted,false)=false AND i.status != 'PAID' AND COALESCE(i.bill_purpose,'')!='name_only'`, [companyId]),
             db.pgGet(`SELECT COALESCE(SUM(COALESCE(principal_outstanding,principal_amount)),0) AS total FROM loans WHERE company_id=$1 AND status='ACTIVE'`, [companyId]).catch(()=>({total:0})),
