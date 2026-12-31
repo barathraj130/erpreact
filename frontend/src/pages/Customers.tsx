@@ -24,6 +24,7 @@ import {
 import { Link, useNavigate } from "react-router-dom";
 import { deleteCustomer, setCustomerDefault } from "../api/userApi";
 import { apiFetch } from "../utils/api";
+import EditOutstandingModal from "../components/EditOutstandingModal";
 import TransactionHistoryModal from "../components/TransactionHistoryModal";
 import { useUsers } from "../hooks/useUsers";
 import AddCustomerModal from "./AddCustomerModal";
@@ -40,6 +41,7 @@ const Customers: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState("");
   const [showModal, setShowModal] = useState(false);
   const [customerToEdit, setCustomerToEdit] = useState<any>(null);
+  const [outstandingCustomer, setOutstandingCustomer] = useState<any>(null);
   const [showTransactionModal, setShowTransactionModal] = useState(false);
   const [selectedCustomer, setSelectedCustomer] = useState<any>(null);
 
@@ -628,6 +630,9 @@ const Customers: React.FC = () => {
                   <button className="page-btn-round" style={{ flex: 1 }} onClick={() => handleEdit(user)}>
                     <FaEdit size={11} /> Edit
                   </button>
+                  <button className="page-btn-round" style={{ flex: 1 }} onClick={() => setOutstandingCustomer(user)}>
+                    <FaWallet size={11} /> Outstanding
+                  </button>
                   <button
                     className="page-btn-round"
                     style={{ flex: 1, color: user.is_default ? "#d97706" : undefined }}
@@ -731,6 +736,14 @@ const Customers: React.FC = () => {
                             <span className="font-bold" style={{ color: isAdvance ? "#16a34a" : bal > 0 ? "#dc2626" : "var(--text-3)" }}>
                               ₹{Math.abs(bal).toLocaleString("en-IN")}
                             </span>
+                            <button
+                              onClick={() => setOutstandingCustomer(user)}
+                              title="Edit Outstanding"
+                              aria-label={`Edit outstanding for ${user.nickname || user.username}`}
+                              style={{ background: "none", border: "none", cursor: "pointer", color: "#6366f1", padding: "4px 0 4px 8px", lineHeight: 1 }}
+                            >
+                              <FaEdit size={12} />
+                            </button>
                             {isAdvance && <div style={{ fontSize: "10px", color: "#16a34a", fontWeight: 600 }}>ADVANCE</div>}
                             {bal > 0 && <div style={{ fontSize: "10px", color: "#dc2626", fontWeight: 600 }}>OUTSTANDING</div>}
                             {merged && (
@@ -901,6 +914,14 @@ const Customers: React.FC = () => {
           onSuccess={refresh}
           customerToEdit={customerToEdit}
           allCustomers={customers}
+        />
+      )}
+
+      {outstandingCustomer && (
+        <EditOutstandingModal
+          customer={outstandingCustomer}
+          onClose={() => setOutstandingCustomer(null)}
+          onSaved={refresh}
         />
       )}
 

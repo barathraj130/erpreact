@@ -378,6 +378,7 @@ const TransactionHistoryModal: React.FC<TransactionHistoryModalProps> = ({
       const json = await res.json();
       if (!res.ok) { alert(json.error || 'Failed to delete entry'); return; }
       await loadData();
+      if (entryType === 'BALANCE_ADJUSTMENT') onRoundOffApplied?.(); // refresh the customer list
     } catch {
       alert('Failed to delete entry');
     }
@@ -656,7 +657,7 @@ const TransactionHistoryModal: React.FC<TransactionHistoryModalProps> = ({
                                 <span className="thm-row-type-badge" style={{
                                   background: row.type === 'ROUND_OFF' ? '#fff7ed' : (row.type === 'BILL' || row.type === 'INVOICE') ? '#eff6ff' : '#f0fdf4',
                                   color: row.type === 'ROUND_OFF' ? '#c2410c' : (row.type === 'BILL' || row.type === 'INVOICE') ? '#2563eb' : '#16a34a'
-                                }}>{row.type === 'ROUND_OFF' ? 'ROUND OFF' : row.type}</span>
+                                }}>{row.type === 'ROUND_OFF' ? 'ROUND OFF' : row.type === 'BALANCE_ADJUSTMENT' ? 'ADJUSTMENT' : row.type}</span>
                                 {row.category === 'ROUND_OFF' ? 'Discount/Write-off' : row.category}
                                 {row.payment_method && <span style={{ marginLeft: 6 }}>via {row.payment_method}</span>}
                                 {showCombined && row.billed_to && (

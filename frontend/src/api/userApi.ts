@@ -183,6 +183,17 @@ export const setCustomerDefault = async (id: number, isDefault: boolean): Promis
   return body;
 };
 
+/** Sets what a customer owes right now (negative = advance). Logged in their ledger. */
+export const setCustomerOutstanding = async (
+  id: number,
+  payload: { balance: number; expected_balance: number; reason?: string },
+): Promise<{ success: boolean; previous_balance: number; balance: number; ledger_balance: number | null }> => {
+  const res = await apiFetch(`/users/${id}/outstanding`, { method: "PATCH", body: payload });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body?.error || `Failed to update the outstanding balance (${res.status})`);
+  return body;
+};
+
 export const fetchCustomerLedger = async (
   id: number,
   filters?: { start_date?: string; end_date?: string; payment_method?: string; merged?: boolean },

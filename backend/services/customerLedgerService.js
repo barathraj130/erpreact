@@ -124,6 +124,95 @@ export async function ensureCustomerLedgerMetadata(client, customerId, companyId
   return { customer: { ...customer, meta: nextMeta }, ledgerId, openingBalance };
 }
 
+// ── Edit Outstanding changes ─────────────────────────────────────────────────
+// Kept in users.meta: balance_adjustments (the log) and balance_adjustment_total
+// (their sum). The sum is already INSIDE meta.customer_opening_balance, so every
+// outstanding formula picks it up; the ledger takes it back out of the opening
+// balance and shows each change on its own date instead.
+export const BALANCE_ADJUSTMENT_ID_OFFSET = 10_000_000_000;
+const round2 = (n) => Math.round(n * 100) / 100;
+
+async function saveBalanceAdjustments(client, customer, companyId, list, amount) {
+  const meta = {
+    ...safeJson(customer.meta),
+    customer_opening_balance: round2(
+      toNumber(customer.meta?.customer_opening_balance, toNumber(customer.initial_balance)) + amount,
+    ),
+    balance_adjustments: list,
+    balance_adjustment_total: round2(list.reduce((sum, a) => sum + toNumber(a.amount), 0)),
+  };
+  await client.query(`UPDATE users SET meta = $1 WHERE id = $2 AND company_id = $3`, [
+    JSON.stringify(meta), customer.id, companyId,
+  ]);
+}
+
+const getBalanceAdjustments = (meta) =>
+  Array.isArray(safeJson(meta).balance_adjustments) ? meta.balance_adjustments : [];
+
+export async function addBalanceAdjustment(
+  client,
+  { companyId, customerId, amount, previousBalance, newBalance, reason, userId, username },
+) {
+  const customer = await getCustomerById(client, customerId, companyId);
+  const list = getBalanceAdjustments(customer.meta);
+  const today = await client.query(`SELECT (NOW() AT TIME ZONE 'Asia/Kolkata')::date::text AS d`);
+  const entry = {
+    id: Date.now(),
+    date: today.rows[0].d,
+    amount,
+    previous_balance: previousBalance,
+    new_balance: newBalance,
+    reason: reason || null,
+    by_id: userId,
+    by: username || null,
+    at: new Date().toISOString(),
+  };
+  await saveBalanceAdjustments(client, customer, companyId, [...list, entry], amount);
+}
+
+export async function removeBalanceAdjustment(client, { companyId, customerId, adjustmentId }) {
+  await client.query(`SELECT id FROM users WHERE id = $1 AND company_id = $2 FOR UPDATE`, [customerId, companyId]);
+  const customer = await getCustomerById(client, customerId, companyId);
+  const list = getBalanceAdjustments(customer?.meta);
+  const entry = list.find((a) => Number(a.id) === Number(adjustmentId));
+  if (!entry) return false;
+  await saveBalanceAdjustments(client, customer, companyId, list.filter((a) => a !== entry), -toNumber(entry.amount));
+  return true;
+}
+
+// Moves the changes out of the opening balance into dated rows + totals.
+function applyBalanceAdjustments({ meta, openingBalance, totals, rows, filters }) {
+  const list = getBalanceAdjustments(meta);
+  if (list.length === 0) return { openingBalance, totals, rows };
+
+  const added = list.reduce((sum, a) => sum + Math.max(0, toNumber(a.amount)), 0);
+  const reduced = list.reduce((sum, a) => sum + Math.max(0, -toNumber(a.amount)), 0);
+  const adjustmentRows = filters.payment_method ? [] : list
+    .filter((a) => (!filters.start_date || a.date >= filters.start_date) && (!filters.end_date || a.date <= filters.end_date))
+    .map((a) => ({
+      id: BALANCE_ADJUSTMENT_ID_OFFSET + Number(a.id),
+      date: a.date,
+      type: "BALANCE_ADJUSTMENT",
+      category: "ADJUSTMENT",
+      is_debit: toNumber(a.amount) > 0,
+      amount: Math.abs(toNumber(a.amount)),
+      description: `Outstanding edited${a.reason ? ` — ${a.reason}` : ""}`,
+      related_invoice_id: null,
+      invoice_number: null,
+      sort_created_at: a.at,
+    }));
+
+  return {
+    openingBalance: round2(openingBalance - added + reduced),
+    totals: { ...totals, total_billed: totals.total_billed + added, total_paid: totals.total_paid + reduced },
+    rows: [...rows, ...adjustmentRows].sort((a, b) =>
+      new Date(a.date) - new Date(b.date) || new Date(a.sort_created_at) - new Date(b.sort_created_at)),
+  };
+}
+
+const isDebitRow = (row) =>
+  row.type === "INVOICE" || row.type === "PAYMENT_TO_CUSTOMER" || row.type === "NSB_GST_TO_CUSTOMER" || row.is_debit === true;
+
 async function getSalesReturnRows(companyId, customerId) {
   try {
     return await db.pgAll(
@@ -870,9 +959,14 @@ async function getMemberLedgerPieces(companyId, member, filters) {
   if (!customer) return null;
 
   const meta = safeJson(customer.meta);
-  const openingBalance = toNumber(meta.customer_opening_balance, toNumber(customer.initial_balance));
-  const totals = await getCustomerTotals(companyId, customer.id);
-  const rows = (await getCustomerDerivedRows(companyId, customer.id, filters)).map((row) => ({
+  const { openingBalance, totals, rows: ownRows } = applyBalanceAdjustments({
+    meta,
+    openingBalance: toNumber(meta.customer_opening_balance, toNumber(customer.initial_balance)),
+    totals: await getCustomerTotals(companyId, customer.id),
+    rows: await getCustomerDerivedRows(companyId, customer.id, filters),
+    filters,
+  });
+  const rows = ownRows.map((row) => ({
     ...row,
     billed_to: customer.username,
     billed_to_id: customer.id,
@@ -927,7 +1021,7 @@ async function buildMergedCustomerLedgerStatement(companyId, customerId, members
   const statement = allRows.map((row) => {
     const amount = toNumber(row.amount);
     const returnEntry = row.type === "RETURN";
-    const debitEntry = row.type === "INVOICE" || row.type === "PAYMENT_TO_CUSTOMER" || row.type === "NSB_GST_TO_CUSTOMER";
+    const debitEntry = isDebitRow(row);
     const debit = debitEntry ? amount : 0;
     const credit = debitEntry ? 0 : amount;
     runningBalance += debit;
@@ -1002,9 +1096,13 @@ export async function buildCustomerLedgerStatement(companyId, customerId, filter
   if (!customer) return null;
 
   const meta = safeJson(customer.meta);
-  const openingBalance = toNumber(meta.customer_opening_balance, toNumber(customer.initial_balance));
-  const totals = await getCustomerTotals(companyId, customerId);
-  const rows = await getCustomerDerivedRows(companyId, customerId, filters);
+  const { openingBalance, totals, rows } = applyBalanceAdjustments({
+    meta,
+    openingBalance: toNumber(meta.customer_opening_balance, toNumber(customer.initial_balance)),
+    totals: await getCustomerTotals(companyId, customerId),
+    rows: await getCustomerDerivedRows(companyId, customerId, filters),
+    filters,
+  });
 
   let runningBalance = openingBalance;
   const statement = rows.map((row) => {
@@ -1013,7 +1111,7 @@ export async function buildCustomerLedgerStatement(companyId, customerId, filter
     // INVOICE and PAYMENT_TO_CUSTOMER = debit (increases what customer owes — money
     // paid to them is money they now owe back, same direction as a bill)
     // RECEIPT, ROUND_OFF, DISCOUNT, GUIDELINE_TRANSFER = credit (reduces what customer owes)
-    const debitEntry = row.type === "INVOICE" || row.type === "PAYMENT_TO_CUSTOMER" || row.type === "NSB_GST_TO_CUSTOMER";
+    const debitEntry = isDebitRow(row);
     const debit = debitEntry ? amount : 0;
     const credit = debitEntry ? 0 : amount;
 

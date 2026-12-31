@@ -5,10 +5,13 @@ import * as db from "../database/pg.js";
 import checkPermission from "../middlewares/checkPermission.js";
 import authMiddleware from "../middlewares/jwtAuthMiddleware.js";
 import {
+    addBalanceAdjustment,
+    BALANCE_ADJUSTMENT_ID_OFFSET,
     buildCustomerLedgerStatement,
     ensureCustomerLedgerMetadata,
     ensureLedgerParentColumn,
     recomputeCustomerBalance,
+    removeBalanceAdjustment,
 } from "../services/customerLedgerService.js";
 
 const router = express.Router();
@@ -31,6 +34,72 @@ const ensureCustomerDefaultColumn = async () => {
     await db.pgRun(`ALTER TABLE users ADD COLUMN IF NOT EXISTS is_default BOOLEAN NOT NULL DEFAULT false`).catch(() => {});
     customerDefaultColumnEnsured = true;
 };
+
+// What a customer owes (positive) or has in advance (negative), as shown on the
+// Customers list. Needs users aliased as u and the company id as $1. Shared so
+// the list, Edit Outstanding and WhatsApp reminders always agree.
+const CUSTOMER_BALANCE_SQL = `
+    COALESCE((u.meta->>'customer_opening_balance')::NUMERIC, COALESCE(u.initial_balance, 0))
+    + COALESCE((
+        SELECT SUM(CASE WHEN UPPER(COALESCE(invoice_type,'')) != 'SALES_RETURN' THEN total_amount ELSE -total_amount END)
+        FROM invoices WHERE customer_id = u.id AND company_id = $1 AND COALESCE(is_deleted, false) = false
+          AND COALESCE(bill_purpose, '') != 'name_only'
+    ), 0)
+    - COALESCE((
+        SELECT SUM(ip.amount)
+        FROM invoice_payments ip
+        JOIN invoices i ON i.id = ip.invoice_id
+        WHERE i.customer_id = u.id AND i.company_id = $1 AND COALESCE(i.is_deleted, false) = false
+    ), 0)
+    - COALESCE((
+        SELECT SUM(amount)
+        FROM transactions
+        WHERE reference_id = u.id AND company_id = $1 AND type = 'CUSTOMER_PAYMENT'
+    ), 0)
+    + COALESCE((
+        SELECT SUM(amount)
+        FROM transactions
+        WHERE reference_id = u.id AND company_id = $1 AND type = 'PAYMENT_TO_CUSTOMER'
+    ), 0)
+    + COALESCE((
+        SELECT SUM(amount)
+        FROM transactions
+        WHERE reference_id = u.id AND company_id = $1 AND type = 'NSB_GST_TO_CUSTOMER'
+    ), 0)
+    - COALESCE((
+        SELECT SUM(amount)
+        FROM transactions
+        WHERE user_id = u.id AND company_id = $1 AND type = 'GUIDELINE_TRANSFER'
+    ), 0)
+    - COALESCE((
+        SELECT SUM(total_amount)
+        FROM sales_returns
+        WHERE customer_id = u.id AND company_id = $1
+    ), 0)
+    - COALESCE((
+        SELECT SUM(amount)
+        FROM transactions
+        WHERE user_id = u.id AND company_id = $1 AND type = 'ROUND_OFF'
+    ), 0)
+    - COALESCE((
+        SELECT SUM(COALESCE(discount_amount, 0))
+        FROM invoices
+        WHERE customer_id = u.id AND company_id = $1
+          AND COALESCE(is_deleted, false) = false
+          AND UPPER(COALESCE(invoice_type, '')) != 'SALES_RETURN'
+    ), 0)
+    -- Backdated sale/payment entries linked to this customer — real
+    -- regardless of when entered, so they belong in what's owed.
+    + COALESCE((
+        SELECT SUM(amount) FROM backdated_transactions
+        WHERE party_type = 'customer' AND party_id = u.id AND company_id = $1
+          AND is_reversed = false AND transaction_type IN ('sale', 'payment_made')
+    ), 0)
+    - COALESCE((
+        SELECT SUM(amount) FROM backdated_transactions
+        WHERE party_type = 'customer' AND party_id = u.id AND company_id = $1
+          AND is_reversed = false AND transaction_type IN ('cash_in', 'bank_in', 'payment_received')
+    ), 0)`;
 
 /* ============================================================
    STAFF MANAGEMENT (Settings > Users)
@@ -353,72 +422,13 @@ router.get("/", authMiddleware, checkPermission("Sales", "view_invoices"), async
                 COALESCE(u.ledger_parent_id, u.id) AS group_key,
                 -- Use the effective opening balance (meta takes priority over raw column).
                 -- This ensures the Edit Customer form shows the same value used in outstanding calculations.
-                COALESCE((u.meta->>'customer_opening_balance')::NUMERIC, COALESCE(u.initial_balance, 0)) AS initial_balance,
+                COALESCE((u.meta->>'customer_opening_balance')::NUMERIC, COALESCE(u.initial_balance, 0))
+                - COALESCE((u.meta->>'balance_adjustment_total')::NUMERIC, 0) AS initial_balance,
                 CASE WHEN u.meta IS NOT NULL AND (u.meta->>'customer_ledger_id') IS NOT NULL AND (u.meta->>'customer_ledger_id') != ''
                      THEN (u.meta->>'customer_ledger_id')::INTEGER ELSE NULL END as ledger_id,
                 u.bank_name, u.bank_account_no, u.bank_ifsc_code, u.created_at,
                 -- Positive = customer owes us (outstanding); Negative = we owe customer (advance/credit)
-                COALESCE((u.meta->>'customer_opening_balance')::NUMERIC, COALESCE(u.initial_balance, 0))
-                + COALESCE((
-                    SELECT SUM(CASE WHEN UPPER(COALESCE(invoice_type,'')) != 'SALES_RETURN' THEN total_amount ELSE -total_amount END)
-                    FROM invoices WHERE customer_id = u.id AND company_id = $1 AND COALESCE(is_deleted, false) = false
-                      AND COALESCE(bill_purpose, '') != 'name_only'
-                ), 0)
-                - COALESCE((
-                    SELECT SUM(ip.amount)
-                    FROM invoice_payments ip
-                    JOIN invoices i ON i.id = ip.invoice_id
-                    WHERE i.customer_id = u.id AND i.company_id = $1 AND COALESCE(i.is_deleted, false) = false
-                ), 0)
-                - COALESCE((
-                    SELECT SUM(amount)
-                    FROM transactions
-                    WHERE reference_id = u.id AND company_id = $1 AND type = 'CUSTOMER_PAYMENT'
-                ), 0)
-                + COALESCE((
-                    SELECT SUM(amount)
-                    FROM transactions
-                    WHERE reference_id = u.id AND company_id = $1 AND type = 'PAYMENT_TO_CUSTOMER'
-                ), 0)
-                + COALESCE((
-                    SELECT SUM(amount)
-                    FROM transactions
-                    WHERE reference_id = u.id AND company_id = $1 AND type = 'NSB_GST_TO_CUSTOMER'
-                ), 0)
-                - COALESCE((
-                    SELECT SUM(amount)
-                    FROM transactions
-                    WHERE user_id = u.id AND company_id = $1 AND type = 'GUIDELINE_TRANSFER'
-                ), 0)
-                - COALESCE((
-                    SELECT SUM(total_amount)
-                    FROM sales_returns
-                    WHERE customer_id = u.id AND company_id = $1
-                ), 0)
-                - COALESCE((
-                    SELECT SUM(amount)
-                    FROM transactions
-                    WHERE user_id = u.id AND company_id = $1 AND type = 'ROUND_OFF'
-                ), 0)
-                - COALESCE((
-                    SELECT SUM(COALESCE(discount_amount, 0))
-                    FROM invoices
-                    WHERE customer_id = u.id AND company_id = $1
-                      AND COALESCE(is_deleted, false) = false
-                      AND UPPER(COALESCE(invoice_type, '')) != 'SALES_RETURN'
-                ), 0)
-                -- Backdated sale/payment entries linked to this customer — real
-                -- regardless of when entered, so they belong in what's owed.
-                + COALESCE((
-                    SELECT SUM(amount) FROM backdated_transactions
-                    WHERE party_type = 'customer' AND party_id = u.id AND company_id = $1
-                      AND is_reversed = false AND transaction_type IN ('sale', 'payment_made')
-                ), 0)
-                - COALESCE((
-                    SELECT SUM(amount) FROM backdated_transactions
-                    WHERE party_type = 'customer' AND party_id = u.id AND company_id = $1
-                      AND is_reversed = false AND transaction_type IN ('cash_in', 'bank_in', 'payment_received')
-                ), 0) as remaining_balance
+                ${CUSTOMER_BALANCE_SQL} as remaining_balance
             FROM users u
             LEFT JOIN branches b ON b.id = u.branch_id
             WHERE u.role IN ('user', 'customer') AND u.company_id = $1
@@ -642,9 +652,12 @@ router.put("/:id", authMiddleware, checkPermission("Sales", "edit_invoices"), as
             );
             if (userRow.rows.length > 0) {
                 const currentMeta = userRow.rows[0].meta || {};
+                // The form shows the opening balance without Edit Outstanding
+                // changes, so add them back or saving the form would undo them.
+                const adjustmentTotal = Number(currentMeta.balance_adjustment_total) || 0;
                 const updatedMeta = {
                     ...currentMeta,
-                    customer_opening_balance: newOpeningBalance
+                    customer_opening_balance: newOpeningBalance + adjustmentTotal
                 };
                 await client.query(
                     `UPDATE users SET meta = $1 WHERE id = $2 AND company_id = $3`,
@@ -670,6 +683,74 @@ router.put("/:id", authMiddleware, checkPermission("Sales", "edit_invoices"), as
         if (client) await client.query("ROLLBACK");
         console.error("Update customer error:", err);
         res.status(500).json({ error: "Failed to update customer" });
+    } finally {
+        if (client) client.release();
+    }
+});
+
+// ── PATCH /users/:id/outstanding — set what a customer owes right now ──
+// Shifts the opening balance (the one term every outstanding formula shares) and
+// logs the change, which the ledger shows as its own dated line. Invoices and
+// payments are never touched. balance: positive = owes us, negative = advance.
+router.patch("/:id/outstanding", authMiddleware, checkPermission("Sales", "edit_invoices"), async (req, res) => {
+    const companyId = req.user.active_company_id;
+    const customerId = Number(req.params.id);
+    const { balance, expected_balance, reason } = req.body || {};
+
+    // Strict on purpose: a blank or mistyped amount must never become 0.
+    if (typeof balance !== "number" || !Number.isFinite(balance) || Math.abs(balance) >= 1e12) {
+        return res.status(400).json({ error: "Enter a valid outstanding amount." });
+    }
+    const target = Math.round(balance * 100) / 100;
+
+    let client;
+    try {
+        client = await db.getClient();
+        await client.query("BEGIN");
+        const locked = await client.query(
+            `SELECT id FROM users WHERE id = $1 AND company_id = $2 AND role IN ('user', 'customer') FOR UPDATE`,
+            [customerId, companyId]
+        );
+        if (locked.rows.length === 0) {
+            await client.query("ROLLBACK");
+            return res.status(404).json({ error: "Customer not found" });
+        }
+
+        const row = await client.query(
+            `SELECT ROUND((${CUSTOMER_BALANCE_SQL})::NUMERIC, 2) AS balance FROM users u WHERE u.company_id = $1 AND u.id = $2`,
+            [companyId, customerId]
+        );
+        const current = Number(row.rows[0].balance);
+        if (typeof expected_balance === "number" && Math.abs(expected_balance - current) >= 0.01) {
+            await client.query("ROLLBACK");
+            return res.status(409).json({ error: "This customer's balance has just changed. Refresh the page and try again." });
+        }
+
+        const amount = Math.round((target - current) * 100) / 100;
+        if (amount !== 0) {
+            await addBalanceAdjustment(client, {
+                companyId, customerId, amount,
+                previousBalance: current, newBalance: target,
+                reason: String(reason || "").trim().slice(0, 200),
+                userId: req.user.id, username: req.user.username,
+            });
+            await recomputeCustomerBalance(client, customerId, companyId);
+        }
+        await client.query("COMMIT");
+
+        const statement = await buildCustomerLedgerStatement(companyId, customerId).catch(() => null);
+        res.json({
+            success: true,
+            previous_balance: current,
+            balance: target,
+            // Can already differ from the list for some customers (e.g. name-only
+            // bills); returned so the page can say so.
+            ledger_balance: statement ? Math.round(statement.summary.pending_amount * 100) / 100 : null,
+        });
+    } catch (err) {
+        if (client) await client.query("ROLLBACK").catch(() => {});
+        console.error("Edit outstanding error:", err);
+        res.status(500).json({ error: "Failed to update the outstanding balance" });
     } finally {
         if (client) client.release();
     }
@@ -797,7 +878,16 @@ router.delete("/:customerId/ledger-entry/:entryId", authMiddleware, checkPermiss
         client = await db.getClient();
         await client.query('BEGIN');
 
-        if (entryId >= 3_000_000_000) {
+        if (entryType === 'BALANCE_ADJUSTMENT') {
+            const removed = await removeBalanceAdjustment(client, {
+                companyId, customerId, adjustmentId: entryId - BALANCE_ADJUSTMENT_ID_OFFSET,
+            });
+            if (!removed) {
+                await client.query('ROLLBACK');
+                return res.status(404).json({ error: 'Balance adjustment not found' });
+            }
+            await recomputeCustomerBalance(client, customerId, companyId);
+        } else if (entryId >= 3_000_000_000) {
             const realId = entryId - 3_000_000_000;
             if (entryType === 'RETURN') {
                 await client.query(`DELETE FROM sales_returns WHERE id = $1 AND company_id = $2`, [realId, companyId]);
@@ -934,41 +1024,7 @@ router.post("/send-reminders", authMiddleware, async (req, res) => {
         const customers = await db.pgAll(`
             SELECT
                 u.id, COALESCE(u.nickname, u.username) as name, u.phone,
-                COALESCE((u.meta->>'customer_opening_balance')::NUMERIC, COALESCE(u.initial_balance, 0))
-                + COALESCE((
-                    SELECT SUM(CASE WHEN UPPER(COALESCE(invoice_type,'')) != 'SALES_RETURN' THEN total_amount ELSE -total_amount END)
-                    FROM invoices WHERE customer_id = u.id AND company_id = $1 AND COALESCE(is_deleted, false) = false
-                      AND COALESCE(bill_purpose, '') != 'name_only'
-                ), 0)
-                - COALESCE((
-                    SELECT SUM(ip.amount) FROM invoice_payments ip
-                    JOIN invoices i ON i.id = ip.invoice_id
-                    WHERE i.customer_id = u.id AND i.company_id = $1 AND COALESCE(i.is_deleted, false) = false
-                ), 0)
-                - COALESCE((
-                    SELECT SUM(amount) FROM transactions
-                    WHERE reference_id = u.id AND company_id = $1 AND type = 'CUSTOMER_PAYMENT'
-                ), 0)
-                + COALESCE((
-                    SELECT SUM(amount) FROM transactions
-                    WHERE reference_id = u.id AND company_id = $1 AND type = 'PAYMENT_TO_CUSTOMER'
-                ), 0)
-                + COALESCE((
-                    SELECT SUM(amount) FROM transactions
-                    WHERE reference_id = u.id AND company_id = $1 AND type = 'NSB_GST_TO_CUSTOMER'
-                ), 0)
-                - COALESCE((
-                    SELECT SUM(amount) FROM transactions
-                    WHERE user_id = u.id AND company_id = $1 AND type = 'GUIDELINE_TRANSFER'
-                ), 0)
-                - COALESCE((
-                    SELECT SUM(total_amount) FROM sales_returns
-                    WHERE customer_id = u.id AND company_id = $1
-                ), 0)
-                - COALESCE((
-                    SELECT SUM(amount) FROM transactions
-                    WHERE user_id = u.id AND company_id = $1 AND type = 'ROUND_OFF'
-                ), 0) as outstanding
+                ${CUSTOMER_BALANCE_SQL} as outstanding
             FROM users u
             WHERE u.role IN ('user','customer') AND u.company_id = $1
               AND u.phone IS NOT NULL AND u.phone != ''
