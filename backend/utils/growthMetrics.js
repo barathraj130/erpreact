@@ -1,5 +1,6 @@
 // backend/utils/growthMetrics.js
 import * as db from '../database/pg.js';
+import { invoiceOwed } from './invoiceOwed.js';
 
 const PERIOD_CONFIG = {
     weekly:  { unit: 'week',  buckets: 12, labelFmt: 'DD Mon',   trendLabel: 'week-over-week' },
@@ -112,7 +113,7 @@ export async function getGrowthMetrics(companyId, period) {
         `, [companyId]).catch(() => ({ total: 0 })),
 
         db.pgGet(`
-            SELECT COALESCE(SUM(total_amount - COALESCE(paid_amount,0)), 0) AS total
+            SELECT COALESCE(SUM(${invoiceOwed('invoices', { gstEntriesCounted: false })} - COALESCE(paid_amount,0)), 0) AS total
             FROM invoices
             WHERE company_id = $1
               AND COALESCE(is_deleted, false) = false
@@ -171,7 +172,7 @@ export async function getGrowthMetrics(companyId, period) {
     const [
         overdueReceivables, lowStockProducts, overduePayables, highAbsence,
     ] = await Promise.all([
-        db.pgGet(`SELECT COALESCE(SUM(total_amount - COALESCE(paid_amount,0)),0) AS total, COUNT(*) AS count FROM invoices WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND invoice_date < CURRENT_DATE - INTERVAL '60 days' AND total_amount - COALESCE(paid_amount,0) > 0`, [companyId]),
+        db.pgGet(`SELECT COALESCE(SUM(${invoiceOwed('invoices', { gstEntriesCounted: false })} - COALESCE(paid_amount,0)),0) AS total, COUNT(*) AS count FROM invoices WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND invoice_date < CURRENT_DATE - INTERVAL '60 days' AND ${invoiceOwed('invoices', { gstEntriesCounted: false })} - COALESCE(paid_amount,0) > 0`, [companyId]),
         db.pgGet(`SELECT COUNT(*) AS count, (SELECT COUNT(*) FROM products WHERE company_id=$1 AND COALESCE(is_deleted,false)=false) AS total FROM products WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND current_stock = 0`, [companyId]).catch(() => ({ count: 0, total: 0 })),
         db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount,grand_total,net_amount,0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND bill_date < CURRENT_DATE - INTERVAL '60 days'`, [companyId]).catch(() => ({ total: 0 })),
         db.pgGet(`SELECT COUNT(CASE WHEN UPPER(status)='ABSENT' THEN 1 END) AS absent, COUNT(id) AS total FROM attendance_logs WHERE company_id=$1 AND date >= CURRENT_DATE - INTERVAL '30 days'`, [companyId]).catch(() => ({ absent: 0, total: 0 })),

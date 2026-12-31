@@ -2,6 +2,7 @@
 import express from 'express';
 import * as db from '../../database/pg.js';
 import authMiddleware from '../../middlewares/jwtAuthMiddleware.js';
+import { invoiceOwed, isNominalBill } from '../../utils/invoiceOwed.js';
 
 const router = express.Router();
 
@@ -236,7 +237,7 @@ router.get('/top-customers', authMiddleware, async (req, res) => {
           COALESCE(COALESCE((u.meta->>'customer_opening_balance')::NUMERIC, u.initial_balance), 0)
           + COALESCE((
             SELECT SUM(CASE WHEN UPPER(COALESCE(i2.invoice_type,'')) != 'SALES_RETURN'
-                            THEN i2.total_amount ELSE -i2.total_amount END)
+                            THEN ${invoiceOwed('i2', { gstEntriesCounted: false })} ELSE -i2.total_amount END)
             FROM invoices i2
             WHERE i2.customer_id = u.id AND i2.company_id = $1
               AND COALESCE(i2.is_deleted, false) = false
@@ -508,25 +509,25 @@ router.get('/aging-receivables', authMiddleware, async (req, res) => {
       SELECT
         u.username AS customer_name,
         COALESCE(SUM(CASE WHEN CURRENT_DATE - i.invoice_date::date <= 30
-          THEN GREATEST(0, i.total_amount - COALESCE(i.paid_amount, 0)) ELSE 0 END), 0) AS days_0_30,
+          THEN GREATEST(0, ${invoiceOwed('i', { gstEntriesCounted: false })} - COALESCE(i.paid_amount, 0)) ELSE 0 END), 0) AS days_0_30,
         COALESCE(SUM(CASE WHEN CURRENT_DATE - i.invoice_date::date BETWEEN 31 AND 60
-          THEN GREATEST(0, i.total_amount - COALESCE(i.paid_amount, 0)) ELSE 0 END), 0) AS days_31_60,
+          THEN GREATEST(0, ${invoiceOwed('i', { gstEntriesCounted: false })} - COALESCE(i.paid_amount, 0)) ELSE 0 END), 0) AS days_31_60,
         COALESCE(SUM(CASE WHEN CURRENT_DATE - i.invoice_date::date BETWEEN 61 AND 90
-          THEN GREATEST(0, i.total_amount - COALESCE(i.paid_amount, 0)) ELSE 0 END), 0) AS days_61_90,
+          THEN GREATEST(0, ${invoiceOwed('i', { gstEntriesCounted: false })} - COALESCE(i.paid_amount, 0)) ELSE 0 END), 0) AS days_61_90,
         COALESCE(SUM(CASE WHEN CURRENT_DATE - i.invoice_date::date > 90
-          THEN GREATEST(0, i.total_amount - COALESCE(i.paid_amount, 0)) ELSE 0 END), 0) AS days_90_plus,
+          THEN GREATEST(0, ${invoiceOwed('i', { gstEntriesCounted: false })} - COALESCE(i.paid_amount, 0)) ELSE 0 END), 0) AS days_90_plus,
         -- Total due = sum of all age buckets (consistent with per-invoice paid_amount)
-        COALESCE(SUM(GREATEST(0, i.total_amount - COALESCE(i.paid_amount, 0))), 0) AS total_outstanding
+        COALESCE(SUM(GREATEST(0, ${invoiceOwed('i', { gstEntriesCounted: false })} - COALESCE(i.paid_amount, 0))), 0) AS total_outstanding
       FROM users u
       JOIN invoices i ON i.customer_id = u.id
       WHERE u.company_id = $1
         AND COALESCE(i.is_deleted, false) = false
-        AND COALESCE(i.is_nominal, false) = false
+        AND (COALESCE(i.is_nominal, false) = false OR ${isNominalBill('i')})
         AND COALESCE(i.bill_purpose, '') != 'name_only'
         AND UPPER(COALESCE(i.invoice_type, '')) != 'SALES_RETURN'
         AND u.role IN ('customer', 'user')
       GROUP BY u.id, u.username
-      HAVING COALESCE(SUM(GREATEST(0, i.total_amount - COALESCE(i.paid_amount, 0))), 0) > 0
+      HAVING COALESCE(SUM(GREATEST(0, ${invoiceOwed('i', { gstEntriesCounted: false })} - COALESCE(i.paid_amount, 0))), 0) > 0
       ORDER BY total_outstanding DESC
     `;
     const rawData = await db.pgAll(sql, [companyId]);

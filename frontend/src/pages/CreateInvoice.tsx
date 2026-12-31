@@ -655,16 +655,6 @@ const CreateInvoice: React.FC = () => {
       }
     }
 
-    // Nominal Tax Invoice (NSB): the bill itself is excluded from the customer's
-    // ledger as usual, but the GST portion can optionally be charged to them —
-    // ask at billing time rather than deciding it silently either way.
-    let addGstToCustomerLedger = false;
-    if (invoiceType === 'NOMINAL_TAX_INVOICE' && customerId && totals.totalGst > 0) {
-      addGstToCustomerLedger = window.confirm(
-        `This is a Nominal Tax Invoice. Add its GST amount (₹${totals.totalGst.toFixed(2)}) to the customer's ledger as an amount owed?\n\n(The rest of this bill stays excluded from their balance, as usual for a nominal invoice.)`
-      );
-    }
-
     setIsSaving(true);
     try {
       const body = {
@@ -673,7 +663,6 @@ const CreateInvoice: React.FC = () => {
         invoice_type: invoiceType,
         invoice_date: meta.invoiceDate,
         customer_id: customerId,
-        add_gst_to_customer_ledger: addGstToCustomerLedger,
         walk_in_name: invoiceType === 'RETAIL_SALE' ? retailCustomerName.trim() || null : null,
         // For each item, ensure gst_rate is set. If the product has no GST rate (0 or null),
         // fall back to the invoice-level GST rate the user selected (gstState.totalRate).
@@ -691,7 +680,7 @@ const CreateInvoice: React.FC = () => {
         grand_total: totals.grandTotal,
         discount_amount: discount,
         bundle_charges: bundleCharges,
-        // NSB: customer owes nothing; GST liability tracked separately via mark-gst-paid flow
+        // NSB: nothing is paid on the bill; its GST is added to the customer's outstanding by the server
         amount_paid: invoiceType === 'NOMINAL_TAX_INVOICE' ? 0 : amountPaid,
         balance_due: invoiceType === 'NOMINAL_TAX_INVOICE' ? 0 : totals.pendingAmount,
         payment_status: invoiceType === 'NOMINAL_TAX_INVOICE'
@@ -1701,7 +1690,7 @@ const CreateInvoice: React.FC = () => {
                   Name-Sake Bill (NSB) — How it works
                 </p>
                 <ul style={{ margin: 0, padding: "0 0 0 16px", fontSize: "12px", color: "#7c3aed", lineHeight: 1.7 }}>
-                  <li>No cash or bank movement — customer owes nothing</li>
+                  <li>No cash or bank movement — only the GST is added to the customer's outstanding</li>
                   <li>GST liability is recorded for government remittance tracking</li>
                   <li>Status saved as <strong>GST PENDING</strong> — mark paid separately from Invoices list</li>
                   <li>Use <em>Mark GST Paid</em> button after filing/paying to government</li>

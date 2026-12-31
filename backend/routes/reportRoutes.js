@@ -74,7 +74,7 @@ router.get('/sales/customer-wise', authMiddleware, async (req, res) => {
                 COUNT(i.id) as invoice_count,
                 COALESCE(SUM(i.total_amount), 0) as total_sales,
                 COALESCE(SUM(i.paid_amount), 0) as total_paid,
-                COALESCE(SUM(i.total_amount - i.paid_amount), 0) as balance,
+                COALESCE(SUM(${invoiceOwed('i', { gstEntriesCounted: false })} - i.paid_amount), 0) as balance,
                 MAX(i.invoice_date) as last_date
             FROM users u
             JOIN invoices i ON u.id = i.customer_id
@@ -182,7 +182,7 @@ router.get('/dashboard-stats', authMiddleware, async (req, res) => {
                         COALESCE((u.meta->>'customer_opening_balance')::NUMERIC, COALESCE(u.initial_balance, 0))
                         + COALESCE((
                             SELECT SUM(CASE WHEN UPPER(COALESCE(i2.invoice_type,'')) != 'SALES_RETURN'
-                                            THEN i2.total_amount ELSE -i2.total_amount END)
+                                            THEN ${invoiceOwed('i2', { gstEntriesCounted: false })} ELSE -i2.total_amount END)
                             FROM invoices i2
                             WHERE i2.customer_id = u.id AND i2.company_id = $1
                               AND COALESCE(i2.is_deleted, false) = false
@@ -336,12 +336,12 @@ router.get('/finance/balance-sheet', authMiddleware, async (req, res) => {
             // Proprietor net (receipts - payouts)
             db.pgGet(`SELECT COALESCE(SUM(CASE WHEN transaction_type='PERSONAL_RECEIPT' THEN amount ELSE -amount END),0) AS total FROM proprietor_transactions WHERE company_id=$1`, [companyId]).catch(()=>({total:0})),
             // Accounts Receivable = unpaid invoice amounts
-            db.pgGet(`SELECT COALESCE(SUM(total_amount - COALESCE(paid_amount,0)),0) AS total
+            db.pgGet(`SELECT COALESCE(SUM(${invoiceOwed('invoices', { gstEntriesCounted: false })} - COALESCE(paid_amount,0)),0) AS total
                       FROM invoices WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND status!='PAID' AND COALESCE(bill_purpose,'')!='name_only'`, [companyId]).catch(()=>({total:0})),
             // Customer Advances (overpaid = negative outstanding = asset for them, not us)
             db.pgGet(`SELECT COALESCE(SUM(ABS(remaining_balance)),0) AS total FROM (
                         SELECT (COALESCE(initial_balance,0)
-                            + COALESCE((SELECT SUM(total_amount) FROM invoices WHERE customer_id=u.id AND company_id=$1 AND COALESCE(is_deleted,false)=false AND COALESCE(bill_purpose,'')!='name_only'),0)
+                            + COALESCE((SELECT SUM(${invoiceOwed('invoices', { gstEntriesCounted: false })}) FROM invoices WHERE customer_id=u.id AND company_id=$1 AND COALESCE(is_deleted,false)=false AND COALESCE(bill_purpose,'')!='name_only'),0)
                             - COALESCE((SELECT SUM(amount) FROM invoice_payments ip JOIN invoices i ON i.id=ip.invoice_id WHERE i.customer_id=u.id AND i.company_id=$1),0)
                             - COALESCE((SELECT SUM(total_amount) FROM sales_returns WHERE customer_id=u.id AND company_id=$1),0)
                         ) AS remaining_balance
@@ -1166,7 +1166,7 @@ router.get('/executive/health', authMiddleware, async (req, res) => {
             // Try purchase_bills, fallback to purchase_bill with different column names
             db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount,grand_total,net_amount)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false`, [companyId]).catch(()=>({total:0})),
             // Receivables = invoices billed - directly paid via invoice_payments
-            db.pgGet(`SELECT COALESCE(SUM(i.total_amount),0) AS total FROM invoices i WHERE i.company_id=$1 AND COALESCE(i.is_deleted,false)=false AND i.status != 'PAID' AND COALESCE(i.bill_purpose,'')!='name_only'`, [companyId]),
+            db.pgGet(`SELECT COALESCE(SUM(${invoiceOwed('i', { gstEntriesCounted: false })}),0) AS total FROM invoices i WHERE i.company_id=$1 AND COALESCE(i.is_deleted,false)=false AND i.status != 'PAID' AND COALESCE(i.bill_purpose,'')!='name_only'`, [companyId]),
             db.pgGet(`SELECT COALESCE(SUM(COALESCE(principal_outstanding,principal_amount)),0) AS total FROM loans WHERE company_id=$1 AND status='ACTIVE'`, [companyId]).catch(()=>({total:0})),
             // Amount already collected via invoice_payments
             db.pgGet(`SELECT COALESCE(SUM(ip.amount),0) AS total FROM invoice_payments ip JOIN invoices i ON i.id=ip.invoice_id WHERE i.company_id=$1 AND COALESCE(i.is_deleted,false)=false`, [companyId]),
@@ -1560,6 +1560,7 @@ import hrNewReports from './reports/hr.js';
 import executiveNewReports from './reports/executive.js';
 import savedReports from './reports/saved.js';
 import proprietorReports from './reports/proprietor.js';
+import { invoiceOwed } from '../utils/invoiceOwed.js';
 
 router.use('/sales', salesReports);
 router.use('/purchase', purchaseReports);

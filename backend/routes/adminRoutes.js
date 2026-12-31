@@ -45,10 +45,10 @@ router.get('/branches-overview', authMiddleware, requireAdmin, async (req, res) 
             ) ts ON ts.branch_id = b.id
             LEFT JOIN (
                 SELECT branch_id,
-                       SUM(total_amount - COALESCE(paid_amount, 0)) AS amount
+                       SUM(${invoiceOwed('invoices', { gstEntriesCounted: false })} - COALESCE(paid_amount, 0)) AS amount
                 FROM invoices
                 WHERE COALESCE(is_deleted, false) = false
-                  AND (total_amount - COALESCE(paid_amount, 0)) > 0
+                  AND (${invoiceOwed('invoices', { gstEntriesCounted: false })} - COALESCE(paid_amount, 0)) > 0
                   AND company_id = $1
                 GROUP BY branch_id
             ) out ON out.branch_id = b.id
@@ -88,7 +88,7 @@ router.get('/branches/:id/detail', authMiddleware, requireAdmin, async (req, res
                 COALESCE(SUM(CASE WHEN DATE(invoice_date) = CURRENT_DATE THEN total_amount END), 0) AS today_sales,
                 COUNT(CASE WHEN DATE(invoice_date) = CURRENT_DATE THEN 1 END)                          AS today_count,
                 COALESCE(SUM(CASE WHEN DATE_TRUNC('month', invoice_date) = DATE_TRUNC('month', CURRENT_DATE) THEN total_amount END), 0) AS month_sales,
-                COALESCE(SUM(total_amount - COALESCE(paid_amount, 0)), 0)                              AS outstanding
+                COALESCE(SUM(${invoiceOwed('invoices', { gstEntriesCounted: false })} - COALESCE(paid_amount, 0)), 0)                              AS outstanding
             FROM invoices
             WHERE ${statsWhere} AND COALESCE(is_deleted, false) = false
         `, statsParams);
@@ -121,7 +121,7 @@ router.get('/branches/:id/invoices', authMiddleware, requireAdmin, async (req, r
                           COALESCE(cu.nickname, cu.username) AS customer_name,
                           i.total_amount AS grand_total,
                           COALESCE(i.paid_amount, 0) AS paid_amount,
-                          (i.total_amount - COALESCE(i.paid_amount, 0)) AS balance_amount,
+                          (${invoiceOwed('i', { gstEntriesCounted: false })} - COALESCE(i.paid_amount, 0)) AS balance_amount,
                           CASE
                               WHEN COALESCE(i.paid_amount, 0) >= i.total_amount THEN 'PAID'
                               WHEN COALESCE(i.paid_amount, 0) > 0 THEN 'PARTIAL'
@@ -151,7 +151,7 @@ router.get('/branches/:id/customers', authMiddleware, requireAdmin, async (req, 
             SELECT u.id, COALESCE(u.nickname, u.username) AS name, u.phone,
                    COUNT(i.id) AS total_invoices,
                    COALESCE(SUM(i.total_amount), 0) AS total_billed,
-                   COALESCE(SUM(i.total_amount - COALESCE(i.paid_amount, 0)), 0) AS outstanding_balance
+                   COALESCE(SUM(${invoiceOwed('i', { gstEntriesCounted: false })} - COALESCE(i.paid_amount, 0)), 0) AS outstanding_balance
             FROM users u
             LEFT JOIN invoices i ON i.customer_id = u.id AND COALESCE(i.is_deleted, false) = false
             WHERE u.branch_id = $1 AND u.company_id = $2 AND u.role IN ('customer', 'user')
@@ -188,6 +188,7 @@ router.get('/branches/:id/stock', authMiddleware, requireAdmin, async (req, res)
 
 // ── POST /api/admin/users/:id/reset-password ──────────────────────────────────
 import bcrypt from 'bcryptjs';
+import { invoiceOwed } from '../utils/invoiceOwed.js';
 
 router.post('/users/:id/reset-password', authMiddleware, requireAdmin, async (req, res) => {
     const { new_password } = req.body;

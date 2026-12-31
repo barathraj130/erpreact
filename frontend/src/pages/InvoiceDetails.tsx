@@ -882,8 +882,8 @@ const InvoiceDetails: React.FC = () => {
               <FaPrint /> Preview &amp; Print
             </button>
             {(data.invoice_type === "NOMINAL_TAX_INVOICE" || data.is_nominal || data.bill_purpose === "name_only") && data.customer_id && (
-              data.gst_added_to_customer_ledger ? (
-                <span style={{ fontSize: "12px", color: "#16a34a", fontWeight: 600 }}>✓ GST added to customer's ledger</span>
+              data.gst_added_to_customer_ledger || (data.invoice_type === "NOMINAL_TAX_INVOICE" && data.bill_purpose !== "name_only") ? (
+                <span style={{ fontSize: "12px", color: "#16a34a", fontWeight: 600 }}>✓ Only the GST is in the customer's outstanding</span>
               ) : (
                 <button
                   onClick={handleAddGstToCustomerLedger}

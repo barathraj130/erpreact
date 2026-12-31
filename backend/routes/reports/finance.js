@@ -2,6 +2,7 @@
 import express from 'express';
 import * as db from '../../database/pg.js';
 import authMiddleware from '../../middlewares/jwtAuthMiddleware.js';
+import { invoiceOwed } from '../../utils/invoiceOwed.js';
 
 const router = express.Router();
 
@@ -442,7 +443,7 @@ router.get('/balance-sheet', authMiddleware, async (req, res) => {
     ] = await Promise.all([
       db.pgGet(`SELECT COALESCE(SUM(CASE WHEN direction='in' THEN amount ELSE -amount END),0) AS bal FROM cash_ledger WHERE company_id=$1 AND COALESCE(date, created_at::date) <= $2::date`, [companyId, asOf]).catch(() => ({ bal: 0 })),
       db.pgGet(`SELECT COALESCE(SUM(CASE WHEN direction='in' THEN amount ELSE -amount END),0) AS bal FROM bank_ledger WHERE company_id=$1 AND COALESCE(date, created_at::date) <= $2::date`, [companyId, asOf]).catch(() => ({ bal: 0 })),
-      db.pgGet(`SELECT COALESCE(SUM(total_amount - COALESCE(paid_amount,0)),0) AS total FROM invoices WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND COALESCE(bill_purpose,'')!='name_only' AND invoice_date <= $2::date`, [companyId, asOf]).catch(() => ({ total: 0 })),
+      db.pgGet(`SELECT COALESCE(SUM(${invoiceOwed('invoices', { gstEntriesCounted: false })} - COALESCE(paid_amount,0)),0) AS total FROM invoices WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND COALESCE(bill_purpose,'')!='name_only' AND invoice_date <= $2::date`, [companyId, asOf]).catch(() => ({ total: 0 })),
       db.pgGet(`SELECT COALESCE(SUM(current_stock * COALESCE(cost_price,selling_price,0)),0) AS total FROM products WHERE company_id=$1 AND COALESCE(is_deleted,false)=false`, [companyId]).catch(() => ({ total: 0 })),
       // Accounts payable: unpaid balance on purchase bills
       db.pgGet(`SELECT COALESCE(SUM(GREATEST(0, COALESCE(balance_amount, total_amount - COALESCE(paid_amount,0)))),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND bill_date <= $2::date`, [companyId, asOf]).catch(() => ({ total: 0 })),
@@ -564,7 +565,7 @@ router.get('/true-performance', authMiddleware, async (req, res) => {
       db.pgGet(`SELECT COALESCE(SUM(amount),0) AS v FROM proprietor_transactions WHERE company_id=$1 AND transaction_type='DRAWINGS' AND transaction_date BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]).catch(() => ({ v: 0 })),
       db.pgGet(`SELECT COALESCE(SUM(CASE WHEN direction='in' THEN amount ELSE -amount END),0) AS v FROM cash_ledger WHERE company_id=$1`, [companyId]),
       db.pgGet(`SELECT COALESCE(SUM(CASE WHEN direction='in' THEN amount ELSE -amount END),0) AS v FROM bank_ledger WHERE company_id=$1`, [companyId]),
-      db.pgGet(`SELECT COALESCE(SUM(total_amount - COALESCE(paid_amount,0)),0) AS v FROM invoices WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND COALESCE(bill_purpose,'')!='name_only'`, [companyId]),
+      db.pgGet(`SELECT COALESCE(SUM(${invoiceOwed('invoices', { gstEntriesCounted: false })} - COALESCE(paid_amount,0)),0) AS v FROM invoices WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND COALESCE(bill_purpose,'')!='name_only'`, [companyId]),
       // Backdated purchase/salary/chit payments for the period — not combined
       // with cashBal/bankBal below (those stay real-ledger-only, all-time,
       // untouched), only with the period outflow totals.
@@ -696,7 +697,7 @@ router.get('/ratios', authMiddleware, async (req, res) => {
     const [sales, purchases, receivables, payables, inventory] = await Promise.all([
       db.pgGet(`SELECT COALESCE(SUM(total_amount),0) AS total FROM invoices WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND COALESCE(bill_purpose,'')!='name_only' AND invoice_date BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]),
       db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount,grand_total,net_amount,0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND bill_date BETWEEN $2::date AND $3::date`, [companyId, startDate, endDate]).catch(() => ({ total: 0 })),
-      db.pgGet(`SELECT COALESCE(SUM(total_amount - COALESCE(paid_amount,0)),0) AS total FROM invoices WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND COALESCE(bill_purpose,'')!='name_only'`, [companyId]),
+      db.pgGet(`SELECT COALESCE(SUM(${invoiceOwed('invoices', { gstEntriesCounted: false })} - COALESCE(paid_amount,0)),0) AS total FROM invoices WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND COALESCE(bill_purpose,'')!='name_only'`, [companyId]),
       db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount,grand_total,net_amount,0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false`, [companyId]).catch(() => ({ total: 0 })),
       // Falls back to selling_price when cost_price is unset, same as the
       // Balance Sheet's and Money Overview's inventory valuation — without
@@ -737,7 +738,7 @@ router.get('/cash-forecast', authMiddleware, async (req, res) => {
     const [avgDailySales, avgDailyPurchases, receivables, payables] = await Promise.all([
       db.pgGet(`SELECT COALESCE(SUM(total_amount),0)/30 AS daily_avg FROM invoices WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND invoice_date >= CURRENT_DATE - INTERVAL '30 days'`, [companyId]),
       db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount,grand_total,net_amount,0)),0)/30 AS daily_avg FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND bill_date >= CURRENT_DATE - INTERVAL '30 days'`, [companyId]).catch(() => ({ daily_avg: 0 })),
-      db.pgGet(`SELECT COALESCE(SUM(total_amount - COALESCE(paid_amount,0)),0) AS total FROM invoices WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND COALESCE(bill_purpose,'')!='name_only'`, [companyId]),
+      db.pgGet(`SELECT COALESCE(SUM(${invoiceOwed('invoices', { gstEntriesCounted: false })} - COALESCE(paid_amount,0)),0) AS total FROM invoices WHERE company_id=$1 AND COALESCE(is_deleted,false)=false AND COALESCE(bill_purpose,'')!='name_only'`, [companyId]),
       db.pgGet(`SELECT COALESCE(SUM(COALESCE(total_amount,grand_total,net_amount,0)),0) AS total FROM purchase_bills WHERE company_id=$1 AND COALESCE(is_deleted,false)=false`, [companyId]).catch(() => ({ total: 0 })),
     ]);
     const dailyInflow = parseFloat(avgDailySales?.daily_avg || 0);

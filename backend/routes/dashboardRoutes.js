@@ -2,6 +2,7 @@
 import express from 'express';
 import * as db from '../database/pg.js';
 import authMiddleware, { requireInternalStaff } from '../middlewares/jwtAuthMiddleware.js';
+import { invoiceOwed } from '../utils/invoiceOwed.js';
 
 const router = express.Router();
 
@@ -80,7 +81,7 @@ router.get('/summary', authMiddleware, requireInternalStaff, async (req, res) =>
                 COALESCE((u.meta->>'customer_opening_balance')::NUMERIC, COALESCE(u.initial_balance, 0))
                 + COALESCE((
                     SELECT SUM(CASE WHEN UPPER(COALESCE(i2.invoice_type,'')) != 'SALES_RETURN'
-                                    THEN i2.total_amount ELSE -i2.total_amount END)
+                                    THEN ${invoiceOwed('i2', { gstEntriesCounted: false })} ELSE -i2.total_amount END)
                     FROM invoices i2
                     WHERE i2.customer_id = u.id AND i2.company_id = $1
                       AND COALESCE(i2.is_deleted, false) = false
@@ -139,7 +140,7 @@ router.get('/summary', authMiddleware, requireInternalStaff, async (req, res) =>
                     COALESCE((u.meta->>'customer_opening_balance')::NUMERIC, COALESCE(u.initial_balance, 0))
                     + COALESCE((
                         SELECT SUM(CASE WHEN UPPER(COALESCE(i2.invoice_type,'')) != 'SALES_RETURN'
-                                        THEN i2.total_amount ELSE -i2.total_amount END)
+                                        THEN ${invoiceOwed('i2', { gstEntriesCounted: false })} ELSE -i2.total_amount END)
                         FROM invoices i2 WHERE i2.customer_id = u.id AND i2.company_id = $1
                           AND COALESCE(i2.is_deleted, false) = false
                           AND COALESCE(i2.bill_purpose, '') != 'name_only'
@@ -344,7 +345,7 @@ router.get('/outstanding-by-customer', authMiddleware, requireInternalStaff, asy
                         COALESCE((u.meta->>'customer_opening_balance')::NUMERIC, COALESCE(u.initial_balance, 0))
                         + COALESCE((
                             SELECT SUM(CASE WHEN UPPER(COALESCE(i2.invoice_type,'')) != 'SALES_RETURN'
-                                            THEN i2.total_amount ELSE -i2.total_amount END)
+                                            THEN ${invoiceOwed('i2', { gstEntriesCounted: false })} ELSE -i2.total_amount END)
                             FROM invoices i2
                             WHERE i2.customer_id = u.id AND i2.company_id = $1
                               AND COALESCE(i2.is_deleted, false) = false
@@ -481,7 +482,7 @@ router.get('/kpis', authMiddleware, requireInternalStaff, async (req, res) => {
         const salesRes = await db.pgGet(salesSql, [companyId]);
 
         const outstandingSql = `
-            SELECT COALESCE(SUM(GREATEST(0, total_amount - paid_amount)), 0) as outstanding_receivables
+            SELECT COALESCE(SUM(GREATEST(0, ${invoiceOwed('invoices', { gstEntriesCounted: false })} - paid_amount)), 0) as outstanding_receivables
             FROM invoices
             WHERE company_id = $1
               AND ${branchFilter}

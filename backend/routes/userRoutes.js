@@ -13,6 +13,7 @@ import {
     recomputeCustomerBalance,
     removeBalanceAdjustment,
 } from "../services/customerLedgerService.js";
+import { invoiceOwed, isNominalBill } from '../utils/invoiceOwed.js';
 
 const router = express.Router();
 
@@ -41,7 +42,7 @@ const ensureCustomerDefaultColumn = async () => {
 const CUSTOMER_BALANCE_SQL = `
     COALESCE((u.meta->>'customer_opening_balance')::NUMERIC, COALESCE(u.initial_balance, 0))
     + COALESCE((
-        SELECT SUM(CASE WHEN UPPER(COALESCE(invoice_type,'')) != 'SALES_RETURN' THEN total_amount ELSE -total_amount END)
+        SELECT SUM(CASE WHEN UPPER(COALESCE(invoice_type,'')) != 'SALES_RETURN' THEN ${invoiceOwed('invoices')} ELSE -total_amount END)
         FROM invoices WHERE customer_id = u.id AND company_id = $1 AND COALESCE(is_deleted, false) = false
           AND COALESCE(bill_purpose, '') != 'name_only'
     ), 0)
@@ -87,6 +88,7 @@ const CUSTOMER_BALANCE_SQL = `
         WHERE customer_id = u.id AND company_id = $1
           AND COALESCE(is_deleted, false) = false
           AND UPPER(COALESCE(invoice_type, '')) != 'SALES_RETURN'
+          AND NOT (${isNominalBill('invoices')})
     ), 0)
     -- Backdated sale/payment entries linked to this customer — real
     -- regardless of when entered, so they belong in what's owed.
@@ -219,7 +221,7 @@ router.get("/:id", authMiddleware, checkPermission("Sales", "view_invoices"), as
                 initial_balance, bank_name, bank_account_no, bank_ifsc_code, created_at,
                 COALESCE((meta->>'customer_opening_balance')::NUMERIC, COALESCE(initial_balance, 0))
                 + COALESCE((
-                    SELECT SUM(CASE WHEN UPPER(COALESCE(invoice_type,'')) != 'SALES_RETURN' THEN total_amount ELSE -total_amount END)
+                    SELECT SUM(CASE WHEN UPPER(COALESCE(invoice_type,'')) != 'SALES_RETURN' THEN ${invoiceOwed('invoices')} ELSE -total_amount END)
                     FROM invoices WHERE customer_id = $1 AND company_id = $2
                       AND COALESCE(is_deleted, false) = false AND COALESCE(bill_purpose, '') != 'name_only'
                 ), 0)
@@ -265,6 +267,7 @@ router.get("/:id", authMiddleware, checkPermission("Sales", "view_invoices"), as
                     WHERE customer_id = $1 AND company_id = $2
                       AND COALESCE(is_deleted, false) = false
                       AND UPPER(COALESCE(invoice_type, '')) != 'SALES_RETURN'
+                      AND NOT (${isNominalBill('invoices')})
                 ), 0) as remaining_balance
             FROM users
             WHERE id = $1 AND company_id = $2
@@ -273,7 +276,7 @@ router.get("/:id", authMiddleware, checkPermission("Sales", "view_invoices"), as
         if (!user) return res.status(404).json({ error: "Customer not found" });
         
         const stats = await db.pgGet(`
-            SELECT COALESCE(SUM(total_amount - paid_amount), 0) as pending_balance
+            SELECT COALESCE(SUM(${invoiceOwed('invoices', { gstEntriesCounted: false })} - paid_amount), 0) as pending_balance
             FROM invoices WHERE customer_id = $1 AND company_id = $2
         `, [req.params.id, req.user.active_company_id]);
 

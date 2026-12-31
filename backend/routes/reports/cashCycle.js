@@ -13,6 +13,7 @@
 import express from 'express';
 import * as db from '../../database/pg.js';
 import authMiddleware, { requireInternalStaff } from '../../middlewares/jwtAuthMiddleware.js';
+import { invoiceOwed, isNominalBill } from '../../utils/invoiceOwed.js';
 
 const router = express.Router();
 
@@ -51,10 +52,10 @@ const WINDOW_SQL = `
 const CUSTOMERS_SQL = `
   WITH inv AS (
     SELECT customer_id,
-      SUM(CASE WHEN UPPER(COALESCE(invoice_type,'')) != 'SALES_RETURN' THEN total_amount ELSE -total_amount END)
+      SUM(CASE WHEN UPPER(COALESCE(invoice_type,'')) != 'SALES_RETURN' THEN ${invoiceOwed('invoices')} ELSE -total_amount END)
         FILTER (WHERE COALESCE(bill_purpose,'') != 'name_only') AS billed,
       SUM(COALESCE(discount_amount, 0))
-        FILTER (WHERE UPPER(COALESCE(invoice_type,'')) != 'SALES_RETURN') AS discount
+        FILTER (WHERE UPPER(COALESCE(invoice_type,'')) != 'SALES_RETURN' AND NOT (${isNominalBill('invoices')})) AS discount
     FROM invoices WHERE company_id = $1 AND COALESCE(is_deleted, false) = false GROUP BY customer_id
   ),
   pay AS (

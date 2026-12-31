@@ -20,6 +20,7 @@ import * as pointsService from "../services/pointsService.js";
 import { triggerN8N } from "../utils/triggerN8N.js";
 import { generateInvoicePdf } from "../utils/invoicePdf.js";
 import { determineGstType } from "../utils/gstCalculator.js";
+import { invoiceOwed } from "../utils/invoiceOwed.js";
 import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
@@ -1221,8 +1222,8 @@ router.post("/", authMiddleware, restrictTeamRole(["sales_team"]), checkAccess('
         }
 
         // Recompute customer balance only for bill types that create real outstanding
-        // NOMINAL_TAX and GIFTED_ITEM do not affect customer balance per spec
-        if (customer_id && !isNameOnly && !isGift) {
+        // GIFTED_ITEM and name_only bills do not affect it; NOMINAL_TAX adds its GST
+        if (customer_id && !isGift && (!isNameOnly || invoice_type === 'NOMINAL_TAX_INVOICE')) {
             await recomputeCustomerBalance(client, Number(customer_id), companyId);
         }
 
@@ -1297,7 +1298,8 @@ router.post("/", authMiddleware, restrictTeamRole(["sales_team"]), checkAccess('
         // effectiveTotal = netInvoiceAmount - discount (what customer actually owes)
         // Using netInvoiceAmount would show wrong balance when a discount/waiver exists.
         const waActualPaid = finalAmountPaid;
-        const waBalance    = Math.max(0, effectiveTotal - waActualPaid);
+        // On a nominal bill the customer owes only the GST.
+        const waBalance    = Math.max(0, (invoice_type === 'NOMINAL_TAX_INVOICE' ? totalGST : effectiveTotal) - waActualPaid);
         const waStatus     = getStatus(waActualPaid, effectiveTotal);
 
         // 1. N8N webhook
@@ -2331,7 +2333,7 @@ router.put("/:id", authMiddleware, restrictTeamRole(["sales_team"]), checkAccess
                 const custPhone = custRow?.phone || '';
 
                 const updInv = await db.pgGet(
-                    `SELECT paid_amount, total_amount FROM invoices WHERE id = $1`, [id]
+                    `SELECT paid_amount, ${invoiceOwed('invoices', { gstEntriesCounted: false })} AS total_amount FROM invoices WHERE id = $1`, [id]
                 );
                 const updPaid    = parseFloat(updInv?.paid_amount || 0);
                 const updTotal   = parseFloat(updInv?.total_amount || 0);

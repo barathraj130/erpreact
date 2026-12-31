@@ -1,6 +1,25 @@
 import * as db from "../database/pg.js";
+import { invoiceOwed, isNominalBill } from "../utils/invoiceOwed.js";
 
 const CUSTOMER_LEDGER_GROUP = "Sundry Debtors";
+
+// What an invoice adds to the ledger: its billed lines, or only the GST for a
+// Nominal Tax Invoice.
+const LEDGER_INVOICE_AMOUNT = invoiceOwed("i", {
+  billed: `CASE
+    WHEN UPPER(COALESCE(i.invoice_type,'')) IN ('NON_TAX_INVOICE','RETAIL_SALE','GIFTED_ITEM','NSB_INVOICE')
+       OR i.invoice_number LIKE 'INV/%'
+    THEN COALESCE(
+      (SELECT SUM(li.taxable_value) FROM invoice_line_items li WHERE li.invoice_id = i.id AND COALESCE(li.is_return, false) = false) + COALESCE(i.bundle_charges, 0),
+      i.sub_total + COALESCE(i.bundle_charges, 0),
+      i.total_amount
+    )
+    ELSE COALESCE(
+      (SELECT SUM(li.line_total) FROM invoice_line_items li WHERE li.invoice_id = i.id AND COALESCE(li.is_return, false) = false) + COALESCE(i.bundle_charges, 0),
+      i.total_amount
+    )
+  END`,
+});
 
 function toNumber(value, fallback = 0) {
   const num = Number(value);
@@ -316,21 +335,10 @@ async function getCustomerDerivedRows(companyId, customerId, filters = {}) {
          i.invoice_date AS date,
          CASE WHEN UPPER(COALESCE(i.invoice_type, '')) = 'SALES_RETURN' THEN 'RETURN' ELSE 'INVOICE' END AS type,
          CASE WHEN UPPER(COALESCE(i.invoice_type, '')) = 'SALES_RETURN' THEN 'CREDIT_NOTE' ELSE 'SALES' END AS category,
-         CASE
-           WHEN UPPER(COALESCE(i.invoice_type,'')) IN ('NON_TAX_INVOICE','RETAIL_SALE','GIFTED_ITEM','NSB_INVOICE')
-              OR i.invoice_number LIKE 'INV/%'
-           THEN COALESCE(
-             (SELECT SUM(li.taxable_value) FROM invoice_line_items li WHERE li.invoice_id = i.id AND COALESCE(li.is_return, false) = false) + COALESCE(i.bundle_charges, 0),
-             i.sub_total + COALESCE(i.bundle_charges, 0),
-             i.total_amount
-           )
-           ELSE COALESCE(
-             (SELECT SUM(li.line_total) FROM invoice_line_items li WHERE li.invoice_id = i.id AND COALESCE(li.is_return, false) = false) + COALESCE(i.bundle_charges, 0),
-             i.total_amount
-           )
-         END AS amount,
+         ${LEDGER_INVOICE_AMOUNT} AS amount,
          CASE
            WHEN UPPER(COALESCE(i.invoice_type, '')) = 'SALES_RETURN' THEN 'Credit note #' || i.invoice_number
+           WHEN ${isNominalBill("i")} THEN 'Invoice #' || i.invoice_number || ' (nominal bill, GST only)'
            ELSE 'Invoice #' || i.invoice_number
          END AS description,
          i.id AS related_invoice_id,
@@ -481,6 +489,7 @@ async function getCustomerDerivedRows(companyId, customerId, filters = {}) {
        WHERE i.company_id = $1 AND i.customer_id = $2
          AND COALESCE(i.is_deleted, false) = false
          AND COALESCE(i.discount_amount, 0) > 0
+         AND NOT (${isNominalBill("i")})
          AND UPPER(COALESCE(i.invoice_type, '')) <> 'SALES_RETURN'
 
        UNION ALL
@@ -573,22 +582,12 @@ async function getCustomerTotals(companyId, customerId) {
   const invoiceTotals = await db.pgGet(
     `SELECT
        COALESCE(SUM(CASE WHEN UPPER(COALESCE(i.invoice_type, '')) <> 'SALES_RETURN'
-         THEN (CASE
-           WHEN UPPER(COALESCE(i.invoice_type,'')) IN ('NON_TAX_INVOICE','RETAIL_SALE','GIFTED_ITEM','NSB_INVOICE')
-              OR i.invoice_number LIKE 'INV/%'
-           THEN COALESCE(
-             (SELECT SUM(li.taxable_value) FROM invoice_line_items li WHERE li.invoice_id = i.id AND COALESCE(li.is_return, false) = false) + COALESCE(i.bundle_charges, 0),
-             i.sub_total + COALESCE(i.bundle_charges, 0), i.total_amount
-           )
-           ELSE COALESCE(
-             (SELECT SUM(li.line_total) FROM invoice_line_items li WHERE li.invoice_id = i.id AND COALESCE(li.is_return, false) = false) + COALESCE(i.bundle_charges, 0),
-             i.total_amount
-           )
-         END) ELSE 0 END), 0) AS total_billed,
+         THEN ${LEDGER_INVOICE_AMOUNT} ELSE 0 END), 0) AS total_billed,
        COALESCE(SUM(CASE WHEN UPPER(COALESCE(i.invoice_type, '')) = 'SALES_RETURN'
          THEN COALESCE((SELECT SUM(li.line_total) FROM invoice_line_items li WHERE li.invoice_id = i.id), i.total_amount)
          ELSE 0 END), 0) AS total_returns,
        COALESCE(SUM(CASE WHEN UPPER(COALESCE(i.invoice_type, '')) <> 'SALES_RETURN'
+         AND NOT (${isNominalBill("i")})
          THEN COALESCE(i.discount_amount, 0) ELSE 0 END), 0) AS total_discount
      FROM invoices i
      WHERE i.company_id = $1 AND i.customer_id = $2 AND COALESCE(i.is_deleted, false) = false`,
@@ -708,22 +707,12 @@ export async function recomputeCustomerBalance(client, customerId, companyId) {
   const invoiceTotals = await client.query(
     `SELECT
        COALESCE(SUM(CASE WHEN UPPER(COALESCE(i.invoice_type, '')) <> 'SALES_RETURN'
-         THEN (CASE
-           WHEN UPPER(COALESCE(i.invoice_type,'')) IN ('NON_TAX_INVOICE','RETAIL_SALE','GIFTED_ITEM','NSB_INVOICE')
-              OR i.invoice_number LIKE 'INV/%'
-           THEN COALESCE(
-             (SELECT SUM(li.taxable_value) FROM invoice_line_items li WHERE li.invoice_id = i.id AND COALESCE(li.is_return, false) = false) + COALESCE(i.bundle_charges, 0),
-             i.sub_total + COALESCE(i.bundle_charges, 0), i.total_amount
-           )
-           ELSE COALESCE(
-             (SELECT SUM(li.line_total) FROM invoice_line_items li WHERE li.invoice_id = i.id AND COALESCE(li.is_return, false) = false) + COALESCE(i.bundle_charges, 0),
-             i.total_amount
-           )
-         END) ELSE 0 END), 0) AS total_billed,
+         THEN ${LEDGER_INVOICE_AMOUNT} ELSE 0 END), 0) AS total_billed,
        COALESCE(SUM(CASE WHEN UPPER(COALESCE(i.invoice_type, '')) = 'SALES_RETURN'
          THEN COALESCE((SELECT SUM(li.line_total) FROM invoice_line_items li WHERE li.invoice_id = i.id), i.total_amount)
          ELSE 0 END), 0) AS total_returns,
        COALESCE(SUM(CASE WHEN UPPER(COALESCE(i.invoice_type, '')) <> 'SALES_RETURN'
+         AND NOT (${isNominalBill("i")})
          THEN COALESCE(i.discount_amount, 0) ELSE 0 END), 0) AS total_discount
      FROM invoices i
      WHERE i.company_id = $1 AND i.customer_id = $2 AND COALESCE(i.is_deleted, false) = false`,
@@ -1166,7 +1155,7 @@ export async function buildCustomerLedgerStatement(companyId, customerId, filter
   let debug = null;
   try {
     const listStyle = await db.pgGet(
-      `SELECT COALESCE(SUM(CASE WHEN UPPER(COALESCE(invoice_type,'')) != 'SALES_RETURN' THEN total_amount ELSE -total_amount END), 0) AS list_style_total_amount_sum
+      `SELECT COALESCE(SUM(CASE WHEN UPPER(COALESCE(invoice_type,'')) != 'SALES_RETURN' THEN ${invoiceOwed("invoices")} ELSE -total_amount END), 0) AS list_style_total_amount_sum
        FROM invoices WHERE customer_id = $1 AND company_id = $2 AND COALESCE(is_deleted, false) = false
          AND COALESCE(bill_purpose, '') != 'name_only'`,
       [customerId, companyId],

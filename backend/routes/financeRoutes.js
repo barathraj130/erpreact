@@ -2,6 +2,7 @@
 import express from 'express';
 import * as db from '../database/pg.js';
 import authMiddleware from '../middlewares/jwtAuthMiddleware.js';
+import { invoiceOwed, isNominalBill } from '../utils/invoiceOwed.js';
 
 const router = express.Router();
 
@@ -68,11 +69,11 @@ router.get('/loan-snapshot', authMiddleware, async (req, res) => {
 
             // Customer outstanding — sum of (total_amount - paid_amount) across unpaid invoices
             db.pgGet(`
-                SELECT COALESCE(SUM(GREATEST(0, total_amount - COALESCE(paid_amount, 0))), 0) AS customer_outstanding
+                SELECT COALESCE(SUM(GREATEST(0, ${invoiceOwed('invoices', { gstEntriesCounted: false })} - COALESCE(paid_amount, 0))), 0) AS customer_outstanding
                 FROM invoices
                 WHERE company_id = $1
                   AND COALESCE(is_deleted, false) = false
-                  AND COALESCE(is_nominal, false) = false
+                  AND (COALESCE(is_nominal, false) = false OR ${isNominalBill('invoices')})
             `, [companyId]).catch(() => ({ customer_outstanding: 0 })),
 
             // Cash balance (net from cash_ledger)

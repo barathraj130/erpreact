@@ -10,6 +10,8 @@ import * as db from './pg.js';
 
 const STATEMENTS = [
     `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS is_nominal BOOLEAN DEFAULT false`,
+    `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS gst_added_to_customer_ledger BOOLEAN DEFAULT false`,
+    `ALTER TABLE invoice_line_items ADD COLUMN IF NOT EXISTS is_return BOOLEAN DEFAULT false`,
     `ALTER TABLE invoice_line_items ADD COLUMN IF NOT EXISTS avg_cost NUMERIC(10,2) DEFAULT 0`,
     `CREATE TABLE IF NOT EXISTS sales_returns (
          id                      SERIAL PRIMARY KEY,
