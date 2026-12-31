@@ -379,10 +379,14 @@ const SimplifiedPurchaseBill: React.FC = () => {
     const grossTotal = subTotal + totalTax;
     const netTotal = grossTotal - discountAmount;
     const totalPaid = payments.reduce((s, p) => s + (p.amount || 0), 0);
-    const balance = Math.max(0, netTotal - totalPaid);
 
-    return { subTotal, totalTax, grossTotal, netTotal, totalPaid, balance };
+    return { subTotal, totalTax, grossTotal, netTotal, totalPaid };
   }, [items, expenses, billCategory, billType, discountAmount, payments]);
+
+  // What this bill comes to. Surplus purchases keep their lines in their own
+  // fresh/mistake lists, so totals.netTotal (the normal items list) is 0 there.
+  const billNetTotal = isSurplus ? surplusTotals.grand_total - discountAmount : totals.netTotal;
+  const balancePayable = Math.max(0, Math.round((billNetTotal - totals.totalPaid) * 100) / 100);
 
   // Handlers
   const handleAddItem = () => {
@@ -438,7 +442,7 @@ const SimplifiedPurchaseBill: React.FC = () => {
     if (!isSurplus && billCategory === "PRODUCT" && items.some(i => !i.name || i.qty <= 0)) return alert("Please ensure all products have name and quantity.");
     if (billCategory === "EXPENSE" && expenses.some(e => !e.expense_type || e.amount <= 0)) return alert("Please ensure all expenses have type and amount.");
     const validPayments = payments.filter(p => p.amount > 0);
-    const effectiveTotal = isSurplus ? surplusTotals.grand_total - discountAmount : totals.netTotal;
+    const effectiveTotal = billNetTotal;
     const totalPaid = validPayments.reduce((s, p) => s + (p.amount || 0), 0);
     if (totalPaid > effectiveTotal + 0.01) return alert(`Total paid (₹${totalPaid.toFixed(2)}) cannot exceed bill amount (₹${effectiveTotal.toFixed(2)}).`);
 
@@ -1060,16 +1064,16 @@ const SimplifiedPurchaseBill: React.FC = () => {
                 {/* Summary row */}
                 <div style={{ padding: "12px 18px", borderTop: "1px solid #e0f2fe", display: "flex", justifyContent: "space-between" }}>
                   <span style={{ fontSize: "0.85rem", fontWeight: 700, color: "#0369a1" }}>Total Paying Now</span>
-                  <span style={{ fontWeight: 900, color: totals.totalPaid > totals.netTotal + 0.01 ? "#ef4444" : "#0369a1", fontSize: "1rem" }}>
-                    ₹{totals.totalPaid.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                  <span style={{ fontWeight: 900, color: totals.totalPaid > billNetTotal + 0.01 ? "#ef4444" : "#0369a1", fontSize: "1rem" }}>
+                    ₹{totals.totalPaid.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                   </span>
                 </div>
               </div>
 
               {/* Balance Payable */}
               {(() => {
-                const isPaid = totals.balance <= 0 && totals.totalPaid > 0;
-                const isPartial = totals.totalPaid > 0 && totals.balance > 0;
+                const isPaid = balancePayable <= 0 && totals.totalPaid > 0;
+                const isPartial = totals.totalPaid > 0 && balancePayable > 0;
                 const color = isPaid ? "#22c55e" : isPartial ? "#f59e0b" : "#ef4444";
                 const label = isPaid ? "Fully Paid" : isPartial ? "Partial — Balance Due" : "Unpaid";
                 return (
@@ -1078,7 +1082,7 @@ const SimplifiedPurchaseBill: React.FC = () => {
                       <div style={{ fontSize: "0.7rem", fontWeight: 800, color, textTransform: "uppercase", marginBottom: "2px" }}>{label}</div>
                       <div style={{ fontSize: "0.85rem", fontWeight: 600, color: "#64748b" }}>Balance Payable</div>
                     </div>
-                    <span style={{ fontWeight: 900, color, fontSize: "1.25rem" }}>₹{totals.balance.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+                    <span style={{ fontWeight: 900, color, fontSize: "1.25rem" }}>₹{balancePayable.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>
                   </div>
                 );
               })()}
