@@ -18,6 +18,7 @@ import PaymentPopup from "../components/PaymentPopup";
 import { useTenant } from "../context/TenantContext";
 import { useAuthUser } from "../hooks/useAuthUser";
 import { useUsers } from "../hooks/useUsers";
+import { DENOMINATIONS, denomTotalFor, denomNotesFor } from "../utils/denominations";
 import { apiFetch } from "../utils/api";
 import "./CreateInvoice.css";
 import "./Dashboard.css";
@@ -261,17 +262,6 @@ const CreateInvoice: React.FC = () => {
   const [invoiceType, setInvoiceType] = useState<BillTypeValue>("TAX_INVOICE");
   const [retailGST, setRetailGST] = useState<boolean | null>(null); // null = not yet asked
   const [paymentsList, setPaymentsList] = useState<{ amount: number; method: string; reference?: string; denom?: Record<number, string> }[]>([{ amount: 0, method: "CASH", reference: "" }]);
-  const DENOMINATIONS = [500, 200, 100, 50, 20, 10, 5, 2, 1];
-  const denomTotalFor = (denom?: Record<number, string>) =>
-    DENOMINATIONS.reduce((sum, d) => sum + (Number(denom?.[d]) || 0) * d, 0);
-  const denomNotesFor = (denom?: Record<number, string>, amount?: number) => {
-    const parts = DENOMINATIONS.filter(d => Number(denom?.[d]) > 0).map(d => `₹${d}×${denom?.[d]}`);
-    if (!parts.length) return "";
-    const counted = denomTotalFor(denom);
-    const change = amount != null ? Math.round((counted - amount) * 100) / 100 : 0;
-    const changeNote = change > 0 ? ` (Received ₹${counted}, change given ₹${change})` : "";
-    return `Denomination: ${parts.join(", ")}${changeNote}`;
-  };
   const amountPaid = useMemo(() => paymentsList.reduce((sum, p) => sum + (Number(p.amount) || 0), 0), [paymentsList]);
   const [showPaymentPopup, setShowPaymentPopup] = useState(false);
   const [activePaymentIndex, setActivePaymentIndex] = useState<number | null>(null);

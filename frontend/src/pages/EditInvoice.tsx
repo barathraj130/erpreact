@@ -20,6 +20,7 @@ import { fetchProfile } from "../api/companyApi";
 import { useAuthUser } from "../hooks/useAuthUser";
 import { useUsers } from "../hooks/useUsers";
 import { apiFetch } from "../utils/api";
+import { DENOMINATIONS, DenomCount, denomTotalFor, denomNotesFor } from "../utils/denominations";
 import CustomSelect from "../components/CustomSelect";
 
 const toWords = (num: number): string => {
@@ -147,6 +148,7 @@ interface PaymentEntry {
   payment_method: string;
   payment_date: string;
   reference_no: string;
+  denom?: DenomCount; // note count, cash only
 }
 
 interface InvoiceItem {
@@ -463,6 +465,21 @@ const EditInvoice: React.FC = () => {
       return;
     }
 
+    // Cash needs its note count — same rule as CreateInvoice, and the server enforces it.
+    for (const p of payments) {
+      if (p.amount > 0 && p.payment_method === "CASH") {
+        const counted = denomTotalFor(p.denom);
+        if (counted === 0) {
+          alert(`Enter the note count for the ₹${p.amount} cash payment before saving.`);
+          return;
+        }
+        if (Math.round(counted * 100) < Math.round(p.amount * 100)) {
+          alert(`Note count (₹${counted}) is less than the cash payment amount (₹${p.amount}).`);
+          return;
+        }
+      }
+    }
+
     // Filter and format valid payments (only new payments)
     const validPayments = payments
       .filter((p) => p.amount > 0)
@@ -471,7 +488,10 @@ const EditInvoice: React.FC = () => {
         payment_method: p.payment_method,
         payment_date: p.payment_date,
         reference_no: p.reference_no || "",
-        notes: `Payment via ${PAYMENT_METHODS.find((m) => m.value === p.payment_method)?.label || p.payment_method}`,
+        notes: [
+          `Payment via ${PAYMENT_METHODS.find((m) => m.value === p.payment_method)?.label || p.payment_method}`,
+          p.payment_method === "CASH" ? denomNotesFor(p.denom, Number(p.amount)) : "",
+        ].filter(Boolean).join(" — "),
       }));
 
     const formattedItems = items
@@ -524,7 +544,10 @@ const EditInvoice: React.FC = () => {
     await postUpdate(payload, false);
   };
 
+  const savingRef = useRef(false); // a double click must not record the payment twice
   const postUpdate = async (payload: any, adjustOpeningBalance: boolean) => {
+    if (savingRef.current) return;
+    savingRef.current = true;
     try {
       let balanceBefore = 0;
       const newPayments = payload.payments || [];
@@ -559,6 +582,8 @@ const EditInvoice: React.FC = () => {
     } catch (err: any) {
       console.error("Exception while saving:", err);
       alert(`Failed to save invoice: ${err.message || "Network error"}`);
+    } finally {
+      savingRef.current = false;
     }
   };
 
@@ -1246,6 +1271,41 @@ const EditInvoice: React.FC = () => {
                   />
                 )}
               </div>
+              {payments[0].payment_method === "CASH" && payments[0].amount > 0 && (() => {
+                const counted = denomTotalFor(payments[0].denom);
+                const diff = Math.round((counted - payments[0].amount) * 100) / 100;
+                return (
+                  <div style={{ background: "#fffbeb", border: `1.5px solid ${diff === 0 ? "#86efac" : diff > 0 ? "#93c5fd" : "#fde68a"}`, borderRadius: "8px", padding: "10px 12px" }}>
+                    <div style={{ fontSize: "0.72rem", fontWeight: 800, color: "#92400e", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: "8px" }}>
+                      Note count (required for cash)
+                    </div>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "6px" }}>
+                      {DENOMINATIONS.map((d) => (
+                        <label key={d} style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                          <span style={{ fontSize: "11px", fontWeight: 700, color: "#92400e", minWidth: "36px" }}>₹{d}×</span>
+                          <input
+                            type="number"
+                            min="0"
+                            step="1"
+                            placeholder="0"
+                            value={payments[0].denom?.[d] || ""}
+                            onChange={(e) => updatePayment(0, "denom", { ...payments[0].denom, [d]: e.target.value })}
+                            style={{ width: "100%", padding: "4px 6px", borderRadius: "5px", border: "1px solid #fde68a", fontSize: "12px", fontWeight: 600 }}
+                          />
+                        </label>
+                      ))}
+                    </div>
+                    <div style={{ marginTop: "8px", fontSize: "11px", fontWeight: 700, color: diff === 0 ? "#15803d" : diff > 0 ? "#1d4ed8" : "#b45309" }}>
+                      Counted: ₹{counted.toLocaleString("en-IN")} {diff === 0 ? "✓ matches" : diff > 0 ? "" : `(needs ₹${payments[0].amount.toLocaleString("en-IN")})`}
+                    </div>
+                    {diff > 0 && (
+                      <div style={{ marginTop: "6px", background: "#dbeafe", border: "1.5px solid #93c5fd", borderRadius: "6px", padding: "8px 10px", fontSize: "13px", fontWeight: 800, color: "#1d4ed8" }}>
+                        💰 Give change back: ₹{diff.toLocaleString("en-IN")}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             <div style={{ marginBottom: "12px" }}>
