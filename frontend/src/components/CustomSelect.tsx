@@ -33,7 +33,9 @@ const CustomSelect: React.FC<CustomSelectProps> = ({
   const ref = useRef<HTMLDivElement>(null);
 
   // parse options from children robustly
-  const options: { value: string; label: string }[] = [];
+  // <option data-badge="NEW" data-note="0 in stock" data-tone="bad"> adds a tag
+  // and a small second line to that row; plain options look as before.
+  const options: { value: string; label: string; badge?: string; note?: string; tone?: string }[] = [];
   const extractOptions = (nodes: any) => {
     React.Children.forEach(nodes, (child) => {
       if (!child) return;
@@ -44,7 +46,13 @@ const CustomSelect: React.FC<CustomSelectProps> = ({
           if (Array.isArray(props.children)) {
             label = props.children.join("");
           }
-          options.push({ value: String(props.value || ""), label });
+          options.push({
+            value: String(props.value || ""),
+            label,
+            badge: props["data-badge"],
+            note: props["data-note"],
+            tone: props["data-tone"],
+          });
         } else if (child.type === React.Fragment) {
           extractOptions((child.props as any).children);
         }
@@ -200,6 +208,16 @@ const CustomSelect: React.FC<CustomSelectProps> = ({
                 }}
               >
                 {opt.label}
+                {opt.badge && (
+                  <span style={{ marginLeft: "8px", padding: "1px 7px", borderRadius: "999px", background: "#16a34a", color: "#fff", fontSize: "0.65rem", fontWeight: 700, whiteSpace: "nowrap" }}>
+                    {opt.badge}
+                  </span>
+                )}
+                {opt.note && (
+                  <div style={{ fontSize: "0.72rem", fontWeight: 600, marginTop: "2px", color: opt.tone === "bad" ? "#dc2626" : opt.tone === "warn" ? "#b45309" : "#16a34a" }}>
+                    {opt.note}
+                  </div>
+                )}
               </div>
             ))
           ) : (

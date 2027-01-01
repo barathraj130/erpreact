@@ -14,6 +14,7 @@ import { fetchProfile } from "../api/companyApi";
 import { fetchProducts, Product } from "../api/productApi";
 import { Customer } from "../api/userApi";
 import CustomSelect from "../components/CustomSelect";
+import { isNewStock, stockForSale, stockInDate, stockNote } from "../utils/productStock";
 import PaymentPopup from "../components/PaymentPopup";
 import { useTenant } from "../context/TenantContext";
 import { useAuthUser } from "../hooks/useAuthUser";
@@ -219,10 +220,34 @@ const CreateInvoice: React.FC = () => {
     products.forEach((p) => { if (p.category && p.category !== "Other") set.add(p.category); });
     return ["All", ...Array.from(set).sort()];
   }, [products]);
+  // New purchases stay hidden from billing until Segregation releases them;
+  // listed by name below so an old product isn't picked in their place.
+  const [waitingProducts, setWaitingProducts] = useState<Product[]>([]);
+  const [stockView, setStockView] = useState<"all" | "new" | "in_stock">("all");
+  const isBranchStaff = !["admin", "superadmin"].includes(String((authUser as any)?.role || "").toLowerCase());
+  const billBranchId: number | null =
+    (activeBranch && (activeBranch as any).id !== "all" ? Number((activeBranch as any).id) : null) ||
+    (isBranchStaff ? Number((authUser as any)?.branch_id) || null : null);
   const filteredProducts = useMemo(() => {
-    if (activeCategory === "All") return products;
-    return products.filter((p) => p.category === activeCategory);
-  }, [products, activeCategory]);
+    const hasStock = (p: Product) => {
+      const s = stockForSale(p, billBranchId);
+      return !s || s.here > 0;
+    };
+    // New arrivals first, then products in stock, then empty ones
+    const rank = (p: Product) => (!hasStock(p) ? 2 : isNewStock(p) ? 0 : 1);
+    return products
+      .filter((p) => activeCategory === "All" || p.category === activeCategory)
+      .filter((p) => stockView === "all" || (stockView === "new" ? isNewStock(p) : hasStock(p)))
+      .sort((a, b) => rank(a) - rank(b));
+  }, [products, activeCategory, stockView, billBranchId]);
+  const stockTags = (p: Product) => {
+    const note = stockNote(p, billBranchId);
+    return {
+      "data-badge": isNewStock(p) ? `NEW · ${stockInDate(p)}` : undefined,
+      "data-note": note?.text,
+      "data-tone": note?.tone,
+    };
+  };
   // Several products can share a name across different suppliers/batches
   // (e.g. "MEN'S TOP" bought from two suppliers) — show whatever
   // distinguishes them so the picker doesn't look like duplicates.
@@ -318,7 +343,7 @@ const CreateInvoice: React.FC = () => {
       try {
         const [p, prodData, brokerData] = await Promise.all([
           fetchProfile().catch(() => ({})),
-          fetchProducts().catch(() => []),
+          fetchProducts({ includePending: true, stockDetails: true }).catch(() => []),
           apiFetch("/brokers").then(r => r.json()).catch(() => [])
         ]);
 
@@ -333,7 +358,9 @@ const CreateInvoice: React.FC = () => {
           });
         }
 
-        setProducts(Array.isArray(prodData) ? prodData : []);
+        const allProducts: Product[] = Array.isArray(prodData) ? prodData : [];
+        setProducts(allProducts.filter((p) => !p.pending_review));
+        setWaitingProducts(allProducts.filter((p) => p.pending_review && Number(p.current_stock) > 0));
         setBrokers(Array.isArray(brokerData) ? brokerData : []);
       } catch (err) {
         console.error("Failed to load invoice dependencies:", err);
@@ -1348,6 +1375,35 @@ const CreateInvoice: React.FC = () => {
                 ))}
               </div>
             )}
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", margin: "10px 0 14px" }}>
+              {([["all", "All products"], ["new", "🆕 New stock"], ["in_stock", "In stock"]] as const).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setStockView(key)}
+                  style={{
+                    padding: "5px 12px",
+                    borderRadius: "999px",
+                    border: `1px solid ${stockView === key ? "#16a34a" : "#e2e8f0"}`,
+                    background: stockView === key ? "#16a34a" : "#fff",
+                    color: stockView === key ? "#fff" : "#475569",
+                    fontSize: "0.75rem",
+                    fontWeight: 700,
+                    cursor: "pointer",
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {waitingProducts.length > 0 && (
+              <div style={{ margin: "0 0 14px", padding: "10px 12px", borderRadius: "10px", background: "#fffbeb", border: "1px solid #fde68a", color: "#92400e", fontSize: "0.78rem" }}>
+                <b>{waitingProducts.length} newly purchased product{waitingProducts.length === 1 ? " is" : "s are"} not in this list yet.</b>{" "}
+                Release {waitingProducts.length === 1 ? "it" : "them"} in <a href="/segregation" target="_blank" rel="noreferrer" style={{ color: "#92400e", fontWeight: 700 }}>Segregation</a>, then reload this page:{" "}
+                {waitingProducts.slice(0, 5).map((p) => `${p.name} (${Number(p.current_stock).toLocaleString("en-IN")})`).join(", ")}
+                {waitingProducts.length > 5 ? ` and ${waitingProducts.length - 5} more` : ""}
+              </div>
+            )}
             <AnimatePresence mode="popLayout">
               {items.map((it, i) => (
                 <motion.div
@@ -1363,16 +1419,30 @@ const CreateInvoice: React.FC = () => {
                     <div className="ci-field" style={{ marginBottom: "8px" }}>
                       <label>Product</label>
                       <CustomSelect
+                        value={it.product_id || ""}
                         onChange={(e) => handleProductSelect(i, e.target.value)}
                         style={{ fontSize: "0.8rem" }}
                       >
                         <option value="">Autofill from catalog...</option>
-                        {Array.isArray(filteredProducts) && filteredProducts.map((p) => (
-                          <option key={p.id} value={p.id}>
+                        {filteredProducts.map((p) => (
+                          <option key={p.id} value={p.id} {...stockTags(p)}>
                             {productLabel(p)}
                           </option>
                         ))}
                       </CustomSelect>
+                      {(() => {
+                        const picked = products.find((p) => p.id === it.product_id);
+                        const s = picked && stockForSale(picked, billBranchId);
+                        if (!picked || !s || (invoiceType as string) === "name_only") return null;
+                        const wanted = items.reduce((sum, x) => sum + (x.product_id === picked.id ? Number(x.qty) || 0 : 0), 0);
+                        if (s.here > 0 && wanted <= s.here) return null;
+                        return (
+                          <div style={{ fontSize: "0.75rem", fontWeight: 600, color: "#dc2626", marginTop: "5px" }}>
+                            ⚠ Not enough stock: {stockNote(picked, billBranchId)?.text}
+                            {s.here <= 0 && s.elsewhere.length > 0 ? ". Switch to that branch to bill it." : ""}
+                          </div>
+                        );
+                      })()}
                     </div>
                     {it.product_id && (
                       <div className="ci-row-2" style={{ marginBottom: "8px" }}>
@@ -1433,7 +1503,7 @@ const CreateInvoice: React.FC = () => {
                         />
                         {!it.product_id && it.desc?.trim() && (
                           <div style={{ fontSize: "0.68rem", color: "#94a3b8", marginTop: "3px" }}>
-                            Not picked from catalog — will be auto-linked/added on save
+                            Not picked from the list: stock will not go down for this item
                           </div>
                         )}
                       </div>
@@ -1612,8 +1682,8 @@ const CreateInvoice: React.FC = () => {
                         >
                             <option value="">Select product...</option>
                               {Array.isArray(filteredProducts) && filteredProducts.map((p) => (
-                            <option key={p.id} value={p.id}>
-                                {productLabel(p)}
+                            <option key={p.id} value={p.id} {...stockTags(p)}>
+                              {productLabel(p)}
                             </option>
                             ))}
                         </CustomSelect>

@@ -235,8 +235,10 @@ router.post("/merge-duplicate", authMiddleware, async (req, res) => {
         const intoRes = await client.query(`SELECT id, name FROM products WHERE id = $1 AND company_id = $2 FOR UPDATE`, [intoId, companyId]);
         const fromProduct = fromRes.rows[0];
         const intoProduct = intoRes.rows[0];
-        if (!fromProduct) return res.status(404).json({ error: 'Product to merge from was not found' });
-        if (!intoProduct) return res.status(404).json({ error: 'Target product was not found' });
+        if (!fromProduct || !intoProduct) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ error: fromProduct ? 'Target product was not found' : 'Product to merge from was not found' });
+        }
 
         // 1. Move branch_inventory stock — summed into whatever the target
         // already has per branch, never overwritten (ON CONFLICT ... +).
@@ -290,6 +292,15 @@ router.post("/merge-duplicate", authMiddleware, async (req, res) => {
             SELECT DISTINCT table_name FROM information_schema.columns
             WHERE table_schema = 'public' AND column_name = 'product_id'
               AND table_name NOT IN ('branch_inventory', 'products')
+              -- Online store tables use product_id for storefront_products, a
+              -- different list with its own ids. Never re-point those.
+              AND table_name NOT IN (
+                  SELECT c.relname FROM pg_constraint k
+                  JOIN pg_class c ON c.oid = k.conrelid
+                  JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = ANY (k.conkey)
+                  WHERE k.contype = 'f' AND a.attname = 'product_id'
+                    AND k.confrelid <> 'public.products'::regclass
+              )
         `);
         const repointed = [];
         for (const { table_name } of tableRows.rows) {
@@ -314,16 +325,23 @@ router.post("/merge-duplicate", authMiddleware, async (req, res) => {
         // row that couldn't be re-pointed above still resolves to a real
         // (if clearly marked) product rather than a dangling foreign key.
         await client.query(`
-            UPDATE products SET is_deleted = true, is_active = false,
+            UPDATE products SET is_deleted = true, is_active = 0,
                 name = name || ' [merged into #' || $1 || ']'
             WHERE id = $2
         `, [intoId, fromId]);
 
         // 5. Audit trail — a zero-quantity movement note, not a real stock change.
-        await client.query(`
-            INSERT INTO inventory_movements (company_id, branch_id, product_id, type, qty_in, reference_type, reference_id, note)
-            VALUES ($1, $2, $3, 'ADJUSTMENT', 0, 'PRODUCT_MERGE', $4, $5)
-        `, [companyId, fromProduct.branch_id || null, intoId, fromId, `Merged duplicate "${fromProduct.name}" (#${fromId}) into this product`]).catch(() => {});
+        // SAVEPOINT: otherwise a failed note would silently undo the whole merge.
+        await client.query('SAVEPOINT sp_merge_note');
+        try {
+            await client.query(`
+                INSERT INTO inventory_movements (company_id, branch_id, product_id, type, qty_in, reference_type, reference_id, note)
+                VALUES ($1, $2, $3, 'ADJUSTMENT', 0, 'PRODUCT_MERGE', $4, $5)
+            `, [companyId, fromProduct.branch_id || null, intoId, fromId, `Merged duplicate "${fromProduct.name}" (#${fromId}) into this product`]);
+        } catch (e) {
+            await client.query('ROLLBACK TO SAVEPOINT sp_merge_note');
+            console.warn(`[merge-duplicate] note skipped: ${e.message}`);
+        }
 
         await client.query('COMMIT');
         res.json({
@@ -655,7 +673,48 @@ router.get("/", authMiddleware, async (req, res) => {
             ORDER BY p.id DESC
         `;
         const list = await pgModule.pgAll(sql, [companyId]);
-        return res.json((list || []).map(p => ({ ...p, current_stock: p.total_stock ?? p.current_stock })));
+        // Extra details for the billing picker (new stock badge, stock per branch).
+        // Kept out of the main query so a failure here never hides the product list.
+        const extras = new Map();
+        if (req.query.stock_details === 'true') {
+            try {
+                const [stockRows, arrivalRows, hub] = await Promise.all([
+                    pgModule.pgAll(
+                        `SELECT bi.product_id, bi.branch_id, b.branch_name, bi.current_stock
+                         FROM branch_inventory bi LEFT JOIN branches b ON b.id = bi.branch_id
+                         WHERE bi.company_id = $1`, [companyId]),
+                    pgModule.pgAll(
+                        `SELECT product_id, MAX(created_at) AS last_stock_in
+                         FROM inventory_movements
+                         WHERE company_id = $1 AND qty_in > 0
+                           AND type IN ('PURCHASE_IN', 'OPENING_STOCK')
+                         GROUP BY product_id`, [companyId]),
+                    // Same fallback order as resolveStockBranch, so the picker shows
+                    // the branch the sale will really be deducted from.
+                    pgModule.pgGet(
+                        `SELECT id FROM branches WHERE company_id = $1
+                         ORDER BY (LOWER(COALESCE(branch_type,'')) LIKE '%main%') DESC, id ASC LIMIT 1`, [companyId]),
+                ]);
+                for (const p of list || []) {
+                    extras.set(p.id, { sale_branch_id: p.branch_id || hub?.id || null, branch_stock: [], last_stock_in: null });
+                }
+                for (const r of stockRows || []) {
+                    extras.get(r.product_id)?.branch_stock.push({
+                        branch_id: r.branch_id, branch_name: r.branch_name, stock: Number(r.current_stock) || 0,
+                    });
+                }
+                for (const r of arrivalRows || []) {
+                    const e = extras.get(r.product_id);
+                    if (e) e.last_stock_in = r.last_stock_in;
+                }
+            } catch (detailErr) {
+                extras.clear();
+                console.warn("List Products: stock details skipped:", detailErr.message);
+            }
+        }
+        return res.json((list || []).map(p => ({
+            ...p, current_stock: p.total_stock ?? p.current_stock, ...(extras.get(p.id) || {}),
+        })));
     } catch (err) {
         console.error("List Products Error:", err);
         return res.status(500).json({ error: "Failed to fetch products: " + err.message });

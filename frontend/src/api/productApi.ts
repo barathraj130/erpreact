@@ -31,6 +31,10 @@ export interface Product {
   cost_price_pending?: boolean;
   cost_price_updated_at?: string | null;
   pending_review?: boolean;
+  // Only present when fetched with stockDetails
+  sale_branch_id?: number | null;
+  branch_stock?: { branch_id: number; branch_name: string | null; stock: number }[];
+  last_stock_in?: string | null;
   is_set?: boolean;
   branch_id?: number | null;
 }
@@ -78,12 +82,16 @@ interface ApiResponse {
 /**
  * Fetches all products for the active company.
  */
-export const fetchProducts = async (opts?: { includePending?: boolean }): Promise<Product[]> => {
+export const fetchProducts = async (opts?: { includePending?: boolean; stockDetails?: boolean }): Promise<Product[]> => {
   // includePending: see products still awaiting admin confirmation (created via
   // quick-add with no exact name match) — only the admin Inventory page and the
   // Purchase Bill product picker should pass this; every Sales/customer-facing
   // caller leaves it out so an unreviewed duplicate never shows up for sale.
-  const res = await apiFetch(`/products${opts?.includePending ? "?include_pending=true" : ""}`);
+  const params = new URLSearchParams();
+  if (opts?.includePending) params.set("include_pending", "true");
+  if (opts?.stockDetails) params.set("stock_details", "true");
+  const query = params.toString();
+  const res = await apiFetch(`/products${query ? `?${query}` : ""}`);
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     throw new Error(body?.error || `Failed to load products (${res.status})`);
