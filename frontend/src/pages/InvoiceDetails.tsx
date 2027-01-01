@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
-import { FaArrowLeft, FaEdit, FaFilePdf, FaPrint, FaTimes, FaTrash, FaWhatsapp } from "react-icons/fa";
+import { FaArrowLeft, FaEdit, FaFilePdf, FaPrint, FaTimes, FaTrash, FaTruck, FaWhatsapp } from "react-icons/fa";
 import { useNavigate, useParams } from "react-router-dom";
 import { apiFetch } from "../utils/api";
+import { printDeliveryChallan } from "../utils/deliveryChallanPrint";
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
@@ -561,6 +562,33 @@ const InvoiceDetails: React.FC = () => {
   const totalGST = totalCGST + totalSGST + totalIGST;
   // itemsTotal = pure sale total (taxable + GST), NO returns/discounts.
   // grandTotal adds the flat bundle/packing charges (no GST on them).
+  // Prints a challan for this bill's goods. Nothing is saved: the bill already
+  // moved the stock, so creating a delivery order here would count it twice.
+  const handlePrintChallan = () => {
+    const goods = items.filter((i: any) => i.is_return !== true && i.is_return !== 1 && val(i.quantity || i.qty) > 0);
+    if (goods.length === 0) {
+      alert("This bill has no goods to deliver.");
+      return;
+    }
+    printDeliveryChallan({
+      order_number: `DC-${data.invoice_number}`,
+      against_bill: data.invoice_number,
+      order_date: data.invoice_date,
+      customer_name: data.customer_name || data.walk_in_name || "",
+      customer_address: [data.address_line1, data.city_pincode, data.state].filter(Boolean).join(", "),
+      customer_gstin: data.customer_gstin || "",
+      vehicle_number: data.vehicle_number || "",
+      bundles_count: val(data.bundles_count),
+      items: goods.map((i: any) => ({
+        product_name: i.description || "",
+        bundle_lines: [],
+        total_bundles: 0,
+        total_pieces: val(i.quantity || i.qty),
+        uom: i.uom || "Pcs",
+      })),
+    });
+  };
+
   const itemsTotal = totalTaxable + totalGST;
   const bundleCharges = Math.max(0, Number(data.bundle_charges) || 0);
   const grandTotal = itemsTotal + bundleCharges;
@@ -791,6 +819,7 @@ const InvoiceDetails: React.FC = () => {
           <button onClick={() => navigate(`/invoices/edit/${id}`)} className="btn-secondary" style={{ color: "var(--primary)", gap: "6px", padding: "8px 12px", fontSize: "0.82rem" }}><FaEdit /> Edit</button>
           <button onClick={handleDelete} className="btn-secondary" style={{ color: "var(--danger)", gap: "6px", padding: "8px 12px", fontSize: "0.82rem" }}><FaTrash /> Delete</button>
           <button onClick={() => setShowModal(true)} className="btn-secondary" style={{ gap: "6px", padding: "8px 12px", fontSize: "0.82rem" }}><FaPrint /> Print</button>
+          <button onClick={handlePrintChallan} title="Print a delivery challan for this bill — quantities only, no prices" className="btn-secondary" style={{ gap: "6px", padding: "8px 12px", fontSize: "0.82rem" }}><FaTruck /> Delivery Challan</button>
           <button onClick={handleDownloadPDF} disabled={pdfLoading} className="btn-primary" style={{ opacity: pdfLoading ? 0.7 : 1, gap: "6px", padding: "8px 12px", fontSize: "0.82rem" }}><FaFilePdf /> {pdfLoading ? "..." : "PDF"}</button>
           <button
             onClick={handleSendPdf}

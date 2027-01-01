@@ -23,6 +23,7 @@ interface DOItemForPrint {
   bundle_lines: BundleLine[];
   total_bundles: number;
   total_pieces: number;
+  uom?: string; // bills only
 }
 
 interface DOForPrint {
@@ -30,6 +31,13 @@ interface DOForPrint {
   order_date: string;
   customer_name: string;
   items: DOItemForPrint[];
+  // Set when the challan is made from a bill. A bill has no per-item bundles,
+  // so the table shows quantity and unit, with the bill's bundle count on top.
+  against_bill?: string;
+  customer_address?: string;
+  customer_gstin?: string;
+  vehicle_number?: string;
+  bundles_count?: number;
 }
 
 const escapeHtml = (s: string) =>
@@ -49,14 +57,16 @@ export async function printDeliveryChallan(order: DOForPrint) {
   // so the whole challan just never appeared even though the vehicle-number
   // prompt worked fine.
   const printWindow = window.open("", "_blank", "width=794,height=1123");
-  if (printWindow) {
-    printWindow.document.write("<p style=\"font-family:sans-serif;padding:24px;color:#64748b;\">Preparing challan…</p>");
+  if (!printWindow) {
+    alert("The challan window was blocked. Allow pop-ups for this site and try again.");
+    return;
   }
+  printWindow.document.write("<p style=\"font-family:sans-serif;padding:24px;color:#64748b;\">Preparing challan…</p>");
 
   // Not every delivery needs a vehicle recorded (e.g. hand delivery, courier)
   // — asking each time and letting it be left blank keeps the challan
   // useful for both cases without a separate settings toggle.
-  const vehicleNumber = (window.prompt("Vehicle number (optional) — leave blank if not applicable:") || "").trim();
+  const vehicleNumber = (window.prompt("Vehicle number (optional) — leave blank if not applicable:", order.vehicle_number || "") || "").trim();
 
   let companyName = "Company Name";
   let addressLine = "";
@@ -71,7 +81,19 @@ export async function printDeliveryChallan(order: DOForPrint) {
   const totalBundles = order.items.reduce((s, i) => s + (Number(i.total_bundles) || 0), 0);
   const totalPieces = order.items.reduce((s, i) => s + (Number(i.total_pieces) || 0), 0);
 
+  const fromBill = !!order.against_bill;
+  const fmtQty = (n: number) => (Number(n) || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+
   const rowsHtml = order.items.map((item, idx) => {
+    if (fromBill) {
+      return `
+      <tr>
+        <td>${idx + 1}</td>
+        <td>${escapeHtml(item.product_name || "-")}</td>
+        <td class="text-center">${fmtQty(item.total_pieces)}</td>
+        <td class="text-center">${escapeHtml(item.uom || "Pcs")}</td>
+      </tr>`;
+    }
     const bundleDetail = (item.bundle_lines || [])
       .map((b) => `${b.bundles}×${b.pieces_per_bundle}`)
       .join(", ");
@@ -141,21 +163,37 @@ export async function printDeliveryChallan(order: DOForPrint) {
     <div>
       <div class="meta-label">Delivered To</div>
       <div class="meta-value">${escapeHtml(order.customer_name || "-")}</div>
+      ${order.customer_address ? `<div class="company-sub">${escapeHtml(order.customer_address)}</div>` : ""}
+      ${order.customer_gstin ? `<div class="company-sub">GSTIN: ${escapeHtml(order.customer_gstin)}</div>` : ""}
     </div>
     <div>
       <div class="meta-label">Vehicle No.</div>
       <div class="meta-value">${escapeHtml(vehicleNumber || "-")}</div>
+    </div>${fromBill ? `
+    <div>
+      <div class="meta-label">Against Bill No.</div>
+      <div class="meta-value">${escapeHtml(order.against_bill || "")}</div>
     </div>
+    <div>
+      <div class="meta-label">Bundles</div>
+      <div class="meta-value">${Number(order.bundles_count) || "-"}</div>
+    </div>` : ""}
   </div>
 
   <table>
-    <thead>
+    ${fromBill ? `<thead>
+      <tr><th style="width:32px;">#</th><th>Product</th><th class="text-center">Quantity</th><th class="text-center">Unit</th></tr>
+    </thead>
+    <tbody>${rowsHtml}</tbody>
+    <tfoot>
+      <tr><td colspan="2" style="text-align:right;">TOTAL</td><td class="text-center">${fmtQty(totalPieces)}</td><td></td></tr>
+    </tfoot>` : `<thead>
       <tr><th style="width:32px;">#</th><th>Product</th><th>Bundle Breakdown</th><th class="text-center">Bundles</th><th class="text-center">Pieces</th></tr>
     </thead>
     <tbody>${rowsHtml}</tbody>
     <tfoot>
       <tr><td colspan="3" style="text-align:right;">TOTAL</td><td class="text-center">${totalBundles}</td><td class="text-center">${totalPieces}</td></tr>
-    </tfoot>
+    </tfoot>`}
   </table>
 
   <div class="signature-row">
@@ -188,7 +226,6 @@ export async function printDeliveryChallan(order: DOForPrint) {
 </body>
 </html>`;
 
-  if (!printWindow) return;
   printWindow.document.open();
   printWindow.document.write(html);
   printWindow.document.close();
